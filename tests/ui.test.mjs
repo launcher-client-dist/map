@@ -155,3 +155,20 @@ test("the spawns of the floors on screen: per floor, each monster's count and th
   assert.equal(out[0].total, 20);
   assert.deepEqual(spawnSummary(ms, ["0", "3"]).map((s) => s.floor), ["0", "3"]);   // the screen's order
 });
+
+test("a monster's tint in the spawn summary: stable, and different monsters differ", async () => {
+  const { monsterHue } = await import("../floors.js");
+  const a = monsterHue("Amphitere"), y = monsterHue("Young Amphitere"), g = monsterHue("Grizzly Bear");
+  assert.equal(monsterHue("Amphitere"), a);
+  for (const h of [a, y, g]) assert.ok(Number.isInteger(h) && h >= 0 && h < 360);
+  const gap = (p, q) => Math.min(Math.abs(p - q), 360 - Math.abs(p - q));
+  assert.ok(gap(a, y) >= 30 && gap(a, g) >= 30 && gap(y, g) >= 30);   // apart enough to tell at a glance
+});
+
+test("side by side: a pane's close button takes that pane away, the others keep their floors", async () => {
+  const { withoutPane } = await import("../floors.js");
+  assert.deepEqual(withoutPane(["s", "-4", "-11"], 1), ["s", "-11"]);
+  assert.deepEqual(withoutPane(["s", "-4", "-11"], 0), ["-4", "-11"]);
+  assert.deepEqual(withoutPane(["3", "0"], 1), ["3"]);
+  assert.deepEqual(withoutPane(["3"], 0), ["3"]);   // the last pane stays
+});

@@ -131,3 +131,19 @@ export function spawnSummary(markers, floors) {
   }
   return out;
 }
+
+// A monster's tint in the spawn summary (the spawn marker's ⚔ disc in its own colour: the page has no monster
+// pictures): a hue from its name, the same every time and on every machine. -> 0..359
+export function monsterHue(name) {
+  let h = 2166136261;   // FNV-1a over the UTF-16 code units
+  for (let i = 0; i < name.length; i++) { h ^= name.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  h = (h ^ (h >>> 15)) >>> 0;   // then mixed (FNV alone left similar names on nearby hues: three reds)
+  h = Math.imul(h, 2246822507) >>> 0;
+  h = (h ^ (h >>> 13)) >>> 0;
+  return h % 360;
+}
+
+// The panes' floors once pane i is closed (its ✕): the others in order; never fewer than one.
+export function withoutPane(floors, i) {
+  return floors.length > 1 ? floors.filter((_, k) => k !== i) : floors.slice();
+}

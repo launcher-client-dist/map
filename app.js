@@ -381,7 +381,10 @@ function buildPanes(floors, view) {
     // the floor above / below (the next one with map in view), the view kept where it is
     const up = el("button", { type: "button", class: "fnav", title: t("floorUp") + " (PageUp, ])", "aria-label": t("floorUp") }, "▲");
     const down = el("button", { type: "button", class: "fnav", title: t("floorDown") + " (PageDown, [)", "aria-label": t("floorDown") }, "▼");
-    const head = el("div", { class: "pane-head" }, select, up, down);
+    // side by side: each pane's ✕ takes that pane away (the others keep their floors and the view)
+    const close = floors.length > 1 ? el("button", { type: "button", class: "fnav pclose", title: t("paneClose"),
+      "aria-label": t("paneClose"), onclick: () => closePane(i) }, "✕") : null;
+    const head = el("div", { class: "pane-head" }, select, up, down, close);
     const paneEl = el("div", { class: "pane" }, head, mapEl);
     box.append(paneEl);
     // (Shift+drag selects a box of markers: Leaflet's box zoom off)
@@ -437,6 +440,14 @@ function setPaneCount(n) {
   const hasMap = (f) => { const have = new Set(tileMeta.tiles[f]?.["0"] || []); return FL.tilesInView(corners).some((k) => have.has(k)); };
   while (floors.length < n) floors.push(FL.paneFloor(tileMeta.floors, counts, floors, hasMap) ?? floors[floors.length - 1]);
   buildPanes(floors, view);
+}
+
+// take pane i away (its ✕): the rest keep their floors, in order, and the view
+function closePane(i) {
+  if (panes.length < 2) return;
+  closeMenus();
+  const view = currentView();
+  buildPanes(FL.withoutPane(panes.map((p) => p.floor), i), view);
 }
 
 // the floor selects' words: each floor's name and how many markers it holds
@@ -2964,6 +2975,7 @@ function spawnsBlock() {
       const on = !!hiSpawn && hiSpawn.floor === s.floor && hiSpawn.name === mn.name;
       row.append(el("button", { type: "button", class: "mon" + (on ? " on" : ""), "aria-pressed": String(on), title: t("spawnsHi"),
         onclick: () => { hiSpawn = on ? null : { floor: s.floor, name: mn.name }; refresh(); } },
+      el("span", { class: "mk mi", "aria-hidden": "true", style: `background:hsl(${FL.monsterHue(mn.name)} 60% 42%)` }, "⚔"),
       el("span", { class: "n" }, String(mn.count)), " " + (mn.name || "?")));
     }
     row.append(el("span", { class: "tot" }, t("spawnsTotal", s.total)));
