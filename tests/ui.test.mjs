@@ -141,3 +141,17 @@ test("markers of the ground a hole looks down on: the floor's own, and the surfa
   assert.ok(!seenFromAbove("s", "-4"), "a cave's ground is not the surface's");
   assert.ok(!seenFromAbove("-4", "3") && !seenFromAbove("s", null) && !seenFromAbove("6", "3"));
 });
+
+test("the spawns of the floors on screen: per floor, each monster's count and the total", async () => {
+  const { spawnSummary } = await import("../floors.js");
+  const sp = (floor, monster, count) => ({ kind: "spawn", floor, x: 0, z: 0, fields: { monster, ...(count ? { count } : {}) } });
+  const ms = [sp("3", "Young Amphitere", 4), sp("3", "Young Amphitere", 8), sp("3", "Amphitere", 6), sp("3", "Amphitere"),
+    sp("0", "Young Amphitere", 2), { kind: "poi", floor: "3", x: 1, z: 1, fields: {} }, sp("3", "", 0)];
+  const out = spawnSummary(ms, ["3", "5"]);
+  assert.equal(out.length, 1);                                  // floor 5 has no spawns: left out
+  assert.equal(out[0].floor, "3");
+  assert.deepEqual(out[0].monsters.map((m) => [m.name, m.count, m.spawns]),
+    [["Young Amphitere", 12, 2], ["Amphitere", 7, 2], ["", 1, 1]]);   // a count unset is 1; no monster: ""
+  assert.equal(out[0].total, 20);
+  assert.deepEqual(spawnSummary(ms, ["0", "3"]).map((s) => s.floor), ["0", "3"]);   // the screen's order
+});

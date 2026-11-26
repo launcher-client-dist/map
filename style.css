@@ -618,3 +618,13 @@ body.vboth #view3d { left: 50%; border-left: 2px solid var(--line); }
 .mmenu .mfloor span { color: var(--muted); font-size: 12.5px; }
 .mmenu .mfloor.off { opacity: .6; }
 #panel .sub.stack { color: var(--sel); }
+/* the spawns of the floors on screen (floors card): one line a floor, a button a monster (rings its spawns) */
+#floorCard .spawns { border-top: 1px solid var(--line); margin-top: 4px; padding: 4px 6px 2px; display: flex; flex-direction: column; gap: 4px; }
+#floorCard .spawns .sh { font-size: 11px; color: var(--muted); }
+#floorCard .spawns .sf { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; font-size: 12px; }
+#floorCard .spawns .sf b { font-weight: 600; margin-right: 2px; }
+#floorCard .spawns .mon { border: 1px solid #2c3442; background: #161b23; border-radius: 8px; padding: 1px 6px; min-height: 22px;
+                          font-size: 12px; text-align: left; }
+#floorCard .spawns .mon .n { font-variant-numeric: tabular-nums; color: #ffb4b4; font-weight: 600; }
+#floorCard .spawns .mon.on { border-color: #ffe066; box-shadow: 0 0 0 1px #ffe066; }
+#floorCard .spawns .tot { font-size: 11px; color: var(--muted); margin-left: 2px; }

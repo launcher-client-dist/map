@@ -109,3 +109,25 @@ export function seenFromAbove(markerFloor, lookFloor) {
   if (lookFloor == null) return false;
   return markerFloor === lookFloor || (markerFloor === "s" && /^\d+$/.test(String(lookFloor)));
 }
+
+// ---- The spawns of the floors on screen (the floors card): per floor, how many of each monster its spawns hold
+// (a spawn's count, 1 when unset) and the total. -> [{floor, monsters: [{name, count, spawns}], total}], in the order
+// of `floors`, floors without spawns left out; monsters the most first, then by name. A spawn with no monster: "".
+export function spawnSummary(markers, floors) {
+  const out = [];
+  for (const f of floors) {
+    const by = new Map();
+    let total = 0;
+    for (const m of markers) {
+      if (m.floor !== f || m.kind !== "spawn") continue;
+      const name = m.fields?.monster || "", n = Math.max(1, Math.round(+m.fields?.count) || 1);
+      const e = by.get(name) || { name, count: 0, spawns: 0 };
+      e.count += n;
+      e.spawns += 1;
+      by.set(name, e);
+      total += n;
+    }
+    if (total) out.push({ floor: f, total, monsters: [...by.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)) });
+  }
+  return out;
+}

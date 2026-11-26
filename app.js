@@ -829,6 +829,9 @@ function drawMarker(p, m, ledge = false) {
     }
     const mk = L.marker(ll(m.x, m.z), { icon: icon(m), draggable: canEdit(m), autoPan: true, zIndexOffset: sel ? 1000 : 0,
       opacity: ledge ? 0.6 : 1 });   // ledge: another floor's marker seen in this band
+    // the monster picked in the floors card's spawn summary: a ring on each of its spawns (dimmed ones seen from another
+    // floor too: the summary counts the panes' floors, and a pane may show that floor's spawn on a ledge)
+    if (hiOf(m)) L.circleMarker(ll(m.x, m.z), { radius: 17, color: "#ffe066", weight: 3, fill: false, interactive: false }).addTo(p.layer);
     mk.on("click", pick);
     mk.on("mouseover", () => queueMicrotask(() => hoverRing(p, m.id, mk.getLatLng())));   // (after the tooltip's own hover)
     mk.on("mouseout", () => hoverRing(p, null));
@@ -995,7 +998,7 @@ function drawPane(p) {
     kept.set(key, e);
     p.spots.push(...e.spots);
   };
-  const sigOf = (m, ledge) => JSON.stringify(m) + "|" + isSel(m) + "|" + (m.id === selected) + "|" + rvStatus(m) + "|" + labelShown(p, m) + "|" + ledge
+  const sigOf = (m, ledge) => JSON.stringify(m) + "|" + isSel(m) + "|" + (m.id === selected) + "|" + rvStatus(m) + "|" + labelShown(p, m) + "|" + ledge + "|" + hiOf(m)
     + (m.kind === "lever" && m.fields?.pull ? "|" + JSON.stringify(wallCells(m, markers)) : "");
   // what this edit removed of the link as opened: a red X where each was (under the markers: a new one there takes clicks)
   // (a marker of another floor this band showed on a ledge: its X shows here too, where it was seen)
@@ -2897,6 +2900,7 @@ function paintDiffBar() {
 // by side); "+ N floors without markers" opens the rest; 1 / 2 / 3 side by side. A floor: the pane last clicked shows
 // it, and when none of its markers is in view the view goes to them.
 let floorsOpen = false;
+let hiSpawn = null;   // {floor, name}: the monster the floors card's spawn summary highlights on the map, or null
 function paintFloorCard() {
   const card = $("floorCard");
   if (!card || !tileMeta) return;
@@ -2940,9 +2944,34 @@ function paintFloorCard() {
   card.append(list);
   if (empty.length) list.append(el("button", { type: "button", class: "more", onclick: () => { floorsOpen = !floorsOpen; paintFloorCard(); } },
     floorsOpen ? t("floorsLess") : t("floorsMore", empty.filter((f) => !shownIn(f).length).length)));
+  const spawns = spawnsBlock();
+  if (spawns) card.append(spawns);
   card.append(el("div", { class: "side" }, el("span", {}, t("sideBySide")), panesSeg()));
   paintPaneCount();
 }
+
+// the spawns of the floors on screen: "Floor 3: 12 Young Amphitere · 6 Amphitere · total 18"; a monster's button
+// rings its spawns on the map (again, or Esc: off). Nothing of the link changes.
+function spawnsBlock() {
+  const floors = [...new Set(panes.map((p) => p.floor))];
+  const sums = FL.spawnSummary(markers, floors);
+  if (hiSpawn && !sums.some((s) => s.floor === hiSpawn.floor && s.monsters.some((m) => m.name === hiSpawn.name))) hiSpawn = null;
+  if (!sums.length) return null;
+  const box = el("div", { class: "spawns" }, el("div", { class: "sh" }, t("spawnsWord")));
+  for (const s of sums) {
+    const row = el("div", { class: "sf" }, el("b", {}, floorShort(s.floor)));
+    for (const mn of s.monsters) {
+      const on = !!hiSpawn && hiSpawn.floor === s.floor && hiSpawn.name === mn.name;
+      row.append(el("button", { type: "button", class: "mon" + (on ? " on" : ""), "aria-pressed": String(on), title: t("spawnsHi"),
+        onclick: () => { hiSpawn = on ? null : { floor: s.floor, name: mn.name }; refresh(); } },
+      el("span", { class: "n" }, String(mn.count)), " " + (mn.name || "?")));
+    }
+    row.append(el("span", { class: "tot" }, t("spawnsTotal", s.total)));
+    box.append(row);
+  }
+  return box;
+}
+const hiOf = (m) => !!hiSpawn && m.kind === "spawn" && m.floor === hiSpawn.floor && (m.fields?.monster || "") === hiSpawn.name;
 
 // a floor's preview beside the card (hover or focus on its row): its map around the centre of the pane the card acts
 // on, two pixels a cell, and its markers as dots (floor layers beside the minimap)
@@ -3195,7 +3224,7 @@ function buildBar() {
     else if (e.key === "Escape" && closeMenus()) return;
     else if (e.key === "Escape" && tool === "dest") { destBack = null; endDestPick(); }
     else if (e.key === "Escape" && ["walls", "pulldest", "movegroup"].includes(tool)) endPick();
-    else if (e.key === "Escape") { draftRoute = null; selected = null; multi.clear(); ghostShown = null; if (tool !== "select") setTool("select"); else refresh(); }
+    else if (e.key === "Escape") { draftRoute = null; selected = null; multi.clear(); ghostShown = null; hiSpawn = null; if (tool !== "select") setTool("select"); else refresh(); }
   });
   window.addEventListener("hashchange", () => { leaving = true; location.reload(); });
   // closing or reloading with edits not copied or downloaded from Share: the browser asks (its own words); the draft
