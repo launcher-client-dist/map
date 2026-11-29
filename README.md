@@ -30,10 +30,12 @@ and posts the new link (with its list of changes) back in their ticket.
 - **Link size:** the status bar shows the link's length live (and Share's message's), amber from 1,800 characters and
   red past Discord's 2,000. Past it, **Share** offers **Download file**: a `.txt` with the message and the whole change
   list, to attach in the ticket. **Open a file** (or a file dropped on the page) opens the link in it.
-- **Stamp mode:** a place tool stays armed after each click (Esc, Select or **Done** ends it). For spawns the bar over
-  the map holds what the next one gets: the monster (typed, or a chip of the ones on this map), how many and the radius;
-  editing or tapping a spawn sets them too. A rope, hole or portal asks where it leads, then the tool is armed again.
-  On a phone the bar sits at the bottom and a placed spawn opens no drawer.
+- **Stamp mode:** a place tool stays armed after each click (Esc, Select, **Done** or the same tool again ends it). For
+  spawns the bar over the map holds what the next one gets: the monster (typed, or a chip of the ones on this map), how
+  many and the radius; editing or tapping a spawn sets them too. A rope, hole or portal asks where it leads, then the
+  tool is armed again: pick the rope, click the post, click where it lands, and the next click starts the next rope
+  (phone too). An undo while the landing is asked takes the post back and leaves the tool armed. The 2D map and the 3D
+  view share this one tool (`placetool.js`). On a phone the bar sits at the bottom and a placed spawn opens no drawer.
 - **Several at once:** Shift+click adds or takes off a marker, Shift+drag selects a box (locked context markers stay
   out). The panel then offers **Move** (then a tap: the group's middle goes there, on that pane's floor), **Duplicate**
   (also Ctrl+D, for one marker too: copies a little apart, selected), **To floor** and **Delete**; dragging one of them
@@ -97,7 +99,7 @@ and posts the new link (with its list of changes) back in their ticket.
 
 ## The 3D edit view
 
-**2D | 3D** in the bar opens the 3D view of the same map (`map3d/view3d.js`, loaded on the first switch; three.js
+**2D | 2D + 3D | 3D** in the bar opens the 3D view of the same map (`map3d/view3d.js`, loaded on the first switch; three.js
 0.170.0 from cdnjs, pinned with SRI through the page's import map). It is an editor of the same markers: what is
 placed there is a marker of the page (undo, the panel, Share and the link work as in 2D), so the link a mapper sends
 is the one the 2D page makes.
@@ -120,8 +122,21 @@ is the one the 2D page makes.
   sliced at inside the floor, like a section, to look into walls and rooms.
 - **Place** (1 rope post, 2 portal pair, 3 landing, 4 spawn): Rope post (then a click where the player lands), Portal
   pair (the portal, then where it takes the player), Landing (for the selected rope, hole or portal), Spawn (the
-  stamp's monster, count and radius). A marker takes the floor of the layer clicked (the floor the 2D page and `/pos`
-  call it).
+  stamp's monster, count and radius). The rail's tools work here too (hole, door, lever, NPC, ...; an area or a route
+  goes to the 2D map): it is the page's one armed tool, so it stays armed after each pair and the landing asked can be
+  clicked in 3D or on a 2D pane. A click where nobody can stand says so (the tool stays armed). A marker takes the
+  floor of the layer clicked (the floor the 2D page and `/pos` call it).
+- **Drag:** press on a marker's post or on its landing and drag: it follows the pointer cell by cell, the cell coloured
+  by the check (green, yellow, red) with its tip; released, it moves there on that cell's floor (one undo step; its
+  landing stays, a lever's walls stay put; one of a group moves the group). Esc while dragging, or a release where
+  there is no ground, leaves it where it was. Locked markers don't move, and neither does one hidden from view (under a
+  roof, or on a floor the cut hides). A drag from empty ground pans as before.
+- **2D + 3D:** the 2D map and the 3D view side by side (on a phone one over the other): the same markers, so an edit
+  in either shows in the other at once, no Share needed. They move together: the 2D pane follows the 3D camera (its
+  centre, about as much in view, the floor the 3D view is cut at) and a drag of the 2D pane moves the 3D view; a marker
+  placed or moved in 3D brings the pane to its floor; the pane's zoom changes only when the 3D view zooms. On a phone
+  the 3D part shows the place tools only (the look, camera and floors are in the full 3D view). `?view=both` opens it. Switching back to 2D lands on the 3D
+  view's place, floor and about the same zoom, every marker drawn as it is now.
 - **Copy, paste:** Ctrl+C copies the selected markers (one, or several with Shift+click), Ctrl+V puts a copy at the
   cell under the cursor, on its floor (one undo step).
 - **The map's blocks:** a click on a wall, an object or a roof shows the whole thing (its blocks, size and heights);
@@ -137,8 +152,9 @@ is the one the 2D page makes.
   standing layer's verdict, gzipped (the format at the top of `map3d/cdata.js`; the page unpacks it); `objects/`:
   `objects.json`, the models (`<kind>.glb.gz`, `a<actor type>.glb.gz`: glTF binary, positions quantized, a colour per
   vertex, gzipped) and a 64 px icon per monster. Files: `map3d/cdata.js` (the grid and the check, no DOM),
-  `map3d/glb.js` (the models' reader, no DOM), `map3d/objects3d.js` (markers and models), `map3d/words3d.js` (the
-  words), `tests/map3d.test.mjs` (in `npm test`), `tests/map3d.e2e.mjs` (Edge, clicks: `npm run e2e3d`).
+  `map3d/glb.js` (the models' reader, no DOM), `map3d/objects3d.js` (markers and models), `map3d/drag.js` (a drag's
+  hit test and where it draws the marker, no DOM), `map3d/words3d.js` (the words), `tests/map3d.test.mjs` (in `npm
+  test`), `tests/map3d.e2e.mjs` (Edge, clicks: `npm run e2e3d`).
 
 ## The link
 
@@ -186,7 +202,12 @@ The same two maps saved as format 2:
 - `floors.js`: which floor a step, a new pane or an opened link goes to, the counts and the rope links per floor;
   `goto.js`: what a text in Go to means (a `/pos`, `x, z`, a floor, a search). No DOM; `tests/ui.test.mjs`.
 - `lever.js`: a lever's action code and its words; `review.js`: the summary, the checks, the diff and Share's
-  message; `edits.js`: moving, duplicating and boxing several markers. No DOM; `tests/review.test.mjs`.
+  message; `edits.js`: moving (one marker dragged, or several), duplicating and boxing markers. No DOM;
+  `tests/review.test.mjs`.
+- `placetool.js`: the armed place tool in steps (armed, the landing asked, armed again, off), one state for the 2D map
+  and the 3D view. No DOM; `tests/editor.test.mjs` (with `edits.js` and `map3d/drag.js`). The same in a real browser
+  (rope pairs in a row, drags in 3D, 2D and 3D in step, side by side, a phone): `tests/editor.e2e.mjs` (`npm run e2e`,
+  Edge headless through `tests/harness.mjs`).
 - `draft.js`: the drafts this browser keeps (their key: the opened link's baseline; when one is offered). No DOM;
   `tests/draft.test.mjs`.
 - `tiles/<client version>/<floor>/<zoom>/<x>_<y>.png`: the map, one set per game client version so an old link opens

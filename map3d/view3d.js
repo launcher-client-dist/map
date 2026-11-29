@@ -15,6 +15,7 @@ import { moveKey, moveStep } from "./move.js";
 import * as RP from "./ramp.js";
 import * as BR from "./bridge.js";
 import * as FL from "./fill.js";
+import * as DG from "./drag.js";
 
 const BASE = new URL("./", import.meta.url);
 // the game's camera (the staff tools' gamecam.py, measured on the real client): FOV 25° vertical, pitched 57° down, the
@@ -568,7 +569,7 @@ export async function open(api) {
   function paintMarkers() {
     disposeGroup(marksG);
     disposeGroup(xray);
-    const list = api.markers();
+    const list = DG.withDrag(api.markers(), S.dragAt);   // (a marker being dragged: drawn where it would go)
     const sel = api.selected();
     problems = CD.problemsOf(list, cellAt);
     const bad = new Map();
@@ -1043,17 +1044,50 @@ export async function open(api) {
     }
     paintPlace();
   }
+  // The armed tool. A marker's place tool (rope post, portal, spawn, and any point kind the page's rail arms) is the
+  // page's own tool (placetool.js: one state for 2D and 3D): arming it here arms it there, and syncTool takes the page's
+  // state back (a rope's landing asked: S.pending). The ramp, bridge and fill tools are this view's own.
   function setTool(k) {
     if (S.ramp) { S.ramp = null; disposeGroup(rampG); }
     delete hint.dataset.level;
-    S.tool = k; S.pending = null;
-    if (k === "landing") {
-      const m = api.markers().find((x) => x.id === api.selected());
-      if (!m || !["rope", "rope2", "portal", "hole", "elevator"].includes(m.kind)) { showHint(t3("hint.landingNone")); S.tool = null; paintPlace(); return; }
-      S.pending = m.id;
+    if (k === "landing") {   // the landing of the selected rope, hole or portal (the page asks it: a click here or on a 2D pane)
+      if (!api.askDest?.(api.selected())) { showHint(t3("hint.landingNone")); paintPlace(); }
+      return;
     }
-    showHint(k ? t3("hint." + k) : "");
+    if (isLine(k)) { S.tool = k; S.pending = null; api.arm?.("select"); showHint(t3("hint." + k)); paintPlace(); return; }
+    S.tool = k; S.pending = null;
+    if (api.arm) { api.arm(k || "select"); syncTool(); }   // (the page's tool back: Review refuses one, nothing stays armed here)
+    else { showHint(k ? toolHint() : ""); paintPlace(); }
+  }
+  // the page's tool into this view: a place kind armed, a landing asked (its marker in S.pending), or nothing (this
+  // view's own ramp, bridge or fill tool stays)
+  function syncTool() {
+    const a = api.tool?.();
+    if (!a) return;
+    const was = S.tool + "|" + S.pending;
+    if (a.tool === "dest") {
+      if (S.ramp) { S.ramp = null; disposeGroup(rampG); }
+      S.pending = a.destFor; S.tool = a.destBack || "landing";
+    } else {
+      S.pending = null;
+      if (a.tool !== "select" && api.placeable?.(a.tool)) { if (S.ramp) { S.ramp = null; disposeGroup(rampG); } S.tool = a.tool; }
+      else if (!isLine(S.tool)) S.tool = null;
+    }
+    if (was === S.tool + "|" + S.pending) return;
+    if (!isLine(S.tool)) { delete hint.dataset.level; showHint(S.tool ? toolHint() : ""); }
     paintPlace();
+    if (S.hover) showHover(S.hover);
+  }
+  const kindWord = (k) => (api.kindWord ? api.kindWord(k) : k);
+  // what the armed tool asks for next
+  function toolHint() {
+    if (S.pending != null) {
+      const m = api.markers().find((x) => x.id === S.pending);
+      if (!m) return "";
+      return m.kind === "rope" ? t3("hint.ropeDest") : m.kind === "portal" ? t3("hint.portalDest") : t3("hint.dest", kindWord(m.kind));
+    }
+    if (!S.tool) return "";
+    return ["rope", "portal", "spawn", "landing"].includes(S.tool) ? t3("hint." + S.tool) : isLine(S.tool) ? t3("hint." + S.tool) : t3("hint.point", kindWord(S.tool));
   }
   function showHint(text) { hint.hidden = !text; hint.textContent = text; if (!text) delete hint.dataset.level; }
 
@@ -1169,7 +1203,7 @@ export async function open(api) {
   // the keyboard: one key each (nothing while typing in a field); "?" lists them
   const KEYS = [["PageUp  ]", "kFloorUp"], ["PageDown  [", "kFloorDown"], ["0", "kFloorAll"], [",  .", "kCut"],
     ["W  A  S  D", "kMove"], ["Q  E", "kRotate"], ["+  −", "kZoom"], ["P", "kPlayer"], ["F", "kFree"], ["C", "kCheck"], ["H", "kTops"], ["I", "kWalls"],
-    ["M", "kObjects"], ["1  2  3  4", "kPlace"], ["5", "kPlaceRamp"], ["6", "kPlaceBridge"], ["7", "kPlaceFill"], ["Ctrl+C  Ctrl+V", "kCopy"], ["kAltClick", "kBlock"], ["Esc", "kEsc"], ["?", "kHelp"]];
+    ["M", "kObjects"], ["1  2  3  4", "kPlace"], ["5", "kPlaceRamp"], ["6", "kPlaceBridge"], ["7", "kPlaceFill"], ["Ctrl+C  Ctrl+V", "kCopy"], ["kAltClick", "kBlock"], ["kDragKey", "kDrag"], ["Esc", "kEsc"], ["?", "kHelp"]];
   function toggleHelp(on = !S.help) {
     S.help = on;
     helpBox.hidden = !on;
@@ -1292,7 +1326,7 @@ export async function open(api) {
     if (isLine(S.tool) && S.ramp?.a && pk) previewRamp(farEnd(S.ramp.a, pk));
     if (!pk) { hoverMesh.visible = hoverEdge.visible = false; tipBox.hidden = true; draw(); return; }
     const y = (pk.layer ? pk.layer.f : pk.cube ? pk.cube.y : pk.y) + 0.04;
-    for (const m of [hoverMesh, hoverEdge]) { m.position.set(pk.x, y, pk.z); m.visible = S.check || !!S.tool; }
+    for (const m of [hoverMesh, hoverEdge]) { m.position.set(pk.x, y, pk.z); m.visible = S.check || !!S.tool || !!S.dragging; }
     hoverMesh.material.color.set(LEVEL_RGB[pk.level]);
     const stand = pk.layer ? pk.layer.stand : null;
     const floor = pk.layer ? pk.layer.floor : null;
@@ -1302,8 +1336,8 @@ export async function open(api) {
       ...(pk.layer ? [h("div", { class: "hgt" }, t3("hHeight", fmt(pk.layer.stand), (pk.layer.f - S.y > 0 ? "+" : "") + (pk.layer.f - S.y)),
         h("span", { class: "on " + (pk.layer.bad ? "no" : "yes") }, t3(pk.layer.bad ? "hNoWalk" : "hWalk")))] : []),
       ...pk.reasons.map((r) => h("div", { class: "r" }, CD.reasonText(r, t3))),
-      ...(S.tool && pk.layer ? [h("div", { class: "a" }, t3("clickPlace", t3(S.tool === "landing" || S.pending != null ? "p.landing" : "p." + S.tool)))] : []));
-    tipBox.hidden = !(S.check || S.tool);
+      ...(S.tool && pk.layer ? [h("div", { class: "a" }, t3("clickPlace", S.tool === "landing" || S.pending != null ? t3("p.landing") : ["rope", "portal", "spawn"].includes(S.tool) || isLine(S.tool) ? t3("p." + S.tool) : kindWord(S.tool)))] : []));
+    tipBox.hidden = !(S.check || S.tool || S.dragging);
     tipBox.style.left = Math.min(pk.sx + 18, root.clientWidth - 300) + "px";
     tipBox.style.top = Math.max(pk.sy - 20, 60) + "px";
     if (pk.layer) api.showCell?.(pk.x, pk.z, pk.layer.floor);
@@ -1317,26 +1351,29 @@ export async function open(api) {
       finishRamp(farEnd(S.ramp.a, pk));
       return;
     }
-    if (S.tool && pk && pk.layer) {
+    // a tool armed: the click places (or sets the landing asked); a cell with nothing to stand on says so (never a
+    // silent select: the tool stays armed)
+    if ((S.tool || S.pending != null) && !isLine(S.tool)) {
+      if (!pk) return;
+      if (!pk.layer) { showHint(t3("noStand")); hint.dataset.level = "bad"; return; }
       const floor = pk.layer.floor;
-      if (S.pending != null) {   // a landing for the rope or portal just placed (or selected)
-        api.setDest(S.pending, pk.x, pk.z, floor);
-        const back = S.tool === "landing" ? null : S.tool;
-        S.pending = null;
-        S.tool = back;
-        showHint(back ? t3("hint." + back) : "");
-        paintPlace();
+      if (S.pending != null) {   // the landing of the rope or portal just placed (or selected)
+        const id = S.pending, kind = api.markers().find((m) => m.id === id)?.kind;
+        api.setDest(id, pk.x, pk.z, floor);
+        if (api.landed) api.landed(); else { S.pending = null; if (S.tool === "landing") S.tool = null; paintPlace(); }
+        if (S.tool) showHint(t3("hint.again", kindWord(kind)));
         return;
       }
-      if (S.tool === "rope" || S.tool === "portal") {
+      if (S.tool === "portal" || S.tool === "rope" || S.tool === "spawn" || api.placeable?.(S.tool)) {
         const id = api.place(S.tool, pk.x, pk.z, floor);
-        if (id != null) { S.pending = id; showHint(t3(S.tool === "rope" ? "hint.ropeDest" : "hint.portalDest")); }
+        if (id != null && !api.tool && (S.tool === "rope" || S.tool === "portal")) { S.pending = id; showHint(toolHint()); }
         return;
       }
-      if (S.tool === "spawn") { api.place("spawn", pk.x, pk.z, floor); return; }
     }
-    // select: the nearest marker to the clicked cell (within 1.5 cells); else the map's block under the cursor (the
-    // whole thing, or one block with Alt); else nothing
+    // select: the marker drawn under the pointer (its post or its landing), else the nearest to the clicked cell (within
+    // 1.5 cells); else the map's block under the cursor (the whole thing, or one block with Alt); else nothing
+    const hit = e && "clientX" in e ? markerAt(e.clientX, e.clientY) : null;
+    if (hit) { selectAsset(null); api.select(hit.id); return; }
     if (pk) {
       let best = null, bd = 1.6;
       for (const m of api.markers()) {
@@ -1361,20 +1398,85 @@ export async function open(api) {
     }
   }
 
-  // ---- input: drag pans, right-drag (or Shift) turns and tilts (free view), the wheel zooms, a click picks
+  // ---- a marker under the pointer: its post or its landing ghost, by where they are drawn on the screen (drag.js
+  // nearestHit: within HIT_PX of the pointer, the nearest; a tie goes to the selected one)
+  const HIT_PX = 26;
+  function markerAt(clientX, clientY) {
+    resize();
+    placeCamera();
+    const r = canvas.getBoundingClientRect(), sel = api.selected(), cand = [];
+    const onScreen = (x, y, z) => { const v = new THREE.Vector3(x, y, -z).project(camera); return v.z > 1 ? null : { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height }; };
+    for (const m of api.markers()) {
+      if (!("x" in m) || isLine(m.kind)) continue;
+      const y = standOf(m.x, m.z, m.floor);
+      if (y == null) continue;
+      for (const lift of [0.1, 0.9]) { const p = onScreen(m.x, y + lift, m.z); if (p) cand.push({ id: m.id, end: "at", sx: p.x, sy: p.y, sel: m.id === sel }); }
+      if (m.dest) {
+        const dy = standOf(m.dest.x, m.dest.z, m.dest.floor);
+        if (dy != null) for (const lift of [0.1, 0.75]) { const p = onScreen(m.dest.x, dy + lift, m.dest.z); if (p) cand.push({ id: m.id, end: "dest", sx: p.x, sy: p.y, sel: m.id === sel }); }
+      }
+    }
+    const near = cand.filter((c) => Math.hypot(c.sx - clientX, c.sy - clientY) <= HIT_PX);
+    if (!near.length) return null;
+    // seen, not hidden: the ground under the pointer is near its spot and at its height (a marker under the ground, or
+    // on a floor the cut hides, is not grabbed through it)
+    const pk = pick(clientX, clientY);
+    if (!pk) return null;
+    const seen = near.filter((c) => {
+      const m = api.markers().find((q) => q.id === c.id), at = c.end === "dest" ? m.dest : m;
+      const y = standOf(at.x, at.z, at.floor);
+      return Math.hypot(pk.x - at.x, pk.z - at.z) <= 2.5 && !(y != null && Math.abs(pk.y - y) > 1.8);   // (pk.y: what the ray hit, a roof's top too)
+    });
+    return DG.nearestHit(seen, clientX, clientY, HIT_PX);
+  }
+  // a marker being dragged: where it would go (the cell under the pointer, on that cell's floor), drawn there, the
+  // check's colour on the cell; released: the page moves it (one undo step); Esc or no ground: it stays
+  function dragTo(pk) {
+    const d = drag?.marker;
+    if (!d) return;
+    S.dragging = true;
+    showHover(pk);
+    const at = pk && pk.layer ? { x: pk.x, z: pk.z, floor: pk.layer.floor } : null;
+    if (DG.sameSpot(S.dragAt?.to, at)) return;
+    S.dragAt = at ? { id: d.id, end: d.end, to: at } : null;
+    if (!at) { showHint(t3("dragNoGround")); hint.dataset.level = "bad"; } else { delete hint.dataset.level; showHint(t3("hintDrag")); }
+    paintMarkersSoon();
+  }
+  function dragEnd(commit) {
+    const d = S.dragAt;
+    S.dragging = false; S.dragAt = null;
+    if (commit && d) {
+      const ok = d.end === "dest" ? (api.setDest(d.id, d.to.x, d.to.z, d.to.floor), true) : api.move?.(d.id, d.to.x, d.to.z, d.to.floor);
+      showHint(ok !== false ? t3("moved3", d.to.x, d.to.z) : "");   // (the page selects it: its panel on a computer)
+    } else if (commit) { showHint(t3("dragNoGround")); hint.dataset.level = "bad"; }
+    else showHint(toolHint());
+    paintMarkers();
+  }
+
+  // ---- input: drag pans (a drag from a marker moves it), right-drag (or Shift) turns and tilts (free view), the wheel
+  // zooms, a click picks
   let drag = null;
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   canvas.addEventListener("pointerdown", (e) => {
     drag = { x: e.clientX, y: e.clientY, sx: S.x, sz: S.z, yaw: S.yaw, pitch: S.pitch, rot: e.button === 2 || e.shiftKey, moved: false };
     // the ramp tool: a drag from the low end draws the ramp (no pan)
     if (isLine(S.tool) && !S.ramp && !drag.rot) { const a = rampEnd(pick(e.clientX, e.clientY)); if (a) drag.ramp = a; }
+    // a marker or its landing under the pointer, one the page lets change: a drag moves it (a click still selects it)
+    else if (!drag.rot && S.pending == null && e.button === 0) {
+      const hit = markerAt(e.clientX, e.clientY);
+      if (hit && api.canEdit?.(hit.id)) drag.marker = hit;
+      else if (hit && api.canEdit && !api.canEdit(hit.id)) drag.locked = hit;
+    }
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
+    if (drag?.cancelled) return;
     if (drag) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
       if (!drag.moved) return;
+      if (drag.marker) { dragTo(pick(e.clientX, e.clientY)); return; }
+      if (drag.locked && !drag.told) { drag.told = true; showHint(t3("dragLocked")); }
       if (drag.ramp) {
         if (!S.ramp) { S.ramp = { kind: S.tool, a: drag.ramp }; showHint(t3(LINE[S.tool].high)); }
         const pk = pick(e.clientX, e.clientY);
@@ -1402,10 +1504,13 @@ export async function open(api) {
   canvas.addEventListener("pointerup", (e) => {
     const d = drag;
     drag = null;
+    if (d?.cancelled) return;
     if (d && d.moved && d.ramp && S.ramp) { finishRamp(farEnd(S.ramp.a, pick(e.clientX, e.clientY))); return; }
+    if (d && d.moved && d.marker) { if (S.dragging) dragEnd(true); return; }
     if (d && d.moved) { update(); return; }
     click(pick(e.clientX, e.clientY), e);
   });
+  canvas.addEventListener("pointercancel", () => { if (drag?.marker && S.dragging) dragEnd(false); drag = null; });
   canvas.addEventListener("pointerleave", () => { if (!drag) showHover(null); });
   canvas.addEventListener("wheel", (e) => { e.preventDefault(); zoomBy(e.deltaY > 0 ? 1.12 : 1 / 1.12); }, { passive: false });
   // W A S D and the arrows: held, the view glides that way (relative to its heading: W is always up the screen), per
@@ -1443,6 +1548,7 @@ export async function open(api) {
     if (mod && !e.altKey && (k === "v" || k === "V")) return act(pasteHere);
     if (mod || e.altKey) return;   // (Ctrl+Z and the page's other keys go on to the page)
     if (k === "Escape") {
+      if (S.dragging) return act(() => { drag = { cancelled: true }; dragEnd(false); });   // (the release that follows does nothing)
       if (S.help) return act(() => toggleHelp(false));
       if (isLine(S.tool) && S.ramp) return act(() => { S.ramp = null; disposeGroup(rampG); delete hint.dataset.level; showHint(t3(LINE[S.tool].hint)); draw(); });
       if (S.tool || S.pending != null) return act(() => setTool(null));
@@ -1550,6 +1656,8 @@ export async function open(api) {
     const w = root.clientWidth || 800, hh = root.clientHeight || 600;
     if (w === resize.w && hh === resize.h) return;
     resize.w = w; resize.h = hh;
+    root.classList.toggle("narrow", w < 900);   // (2D + 3D side by side: the cards made smaller, style.css)
+    root.classList.toggle("short", hh < 560 && w < 720);   // (a phone's 2D + 3D: the place tools only)
     renderer.setSize(w, hh, false);   // (the drawing buffer; the canvas fills the view by CSS)
     camera.aspect = w / hh;
     camera.updateProjectionMatrix();
@@ -1575,10 +1683,18 @@ export async function open(api) {
     stream();
     if (full) { paintFloors(); }
     if (lastY !== S.y) { lastY = S.y; }
-    api.viewMoved?.(Math.round(S.x), Math.round(S.z));
+    if (api.viewMoved && !root.hidden && api.follows?.()) api.viewMoved(where());   // (2D + 3D: the 2D pane follows)
     draw();
   }
-  new ResizeObserver(() => { resize(); draw(); }).observe(root);   // (picking needs the camera of the size shown now)
+  new ResizeObserver(() => { resize(); draw(); }).observe(root);
+  // where the view is: its centre, the floor it is cut at (null: all floors), how many cells its width spans on the
+  // ground (the 2D pane shows about as much)
+  function where() {
+    resize();
+    placeCamera();
+    const a = groundAt(-1, 0), b = groundAt(1, 0);
+    return { x: Math.round(S.x), z: Math.round(S.z), floor: S.floor === "all" ? null : S.floor, span: a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null };
+  }   // (picking needs the camera of the size shown now)
 
   paintLook(); paintPlace(); paintProblems();
   if (S.help) toggleHelp(true);
@@ -1629,17 +1745,19 @@ export async function open(api) {
     const v = new THREE.Vector3(x, l.f, -z).project(camera), r = canvas.getBoundingClientRect();
     return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height, floor: l.floor, stand: l.stand };
   };
-  window.__v3d = { ready, state: () => ({ ...S, moving: held.size, hover: null, asset: S.asset ? { kind: S.asset.kind, n: S.asset.cubes.length } : null, chunks: chunks.size, problems: problems.problems.map((p) => ({ ...p })),
+  window.__v3d = { ready, state: () => ({ ...S, moving: held.size, hover: null, drawn: [...new Set(marksG.children.map((g) => g.userData.id).filter((id) => id != null))], hint: hint.hidden ? "" : hint.textContent, asset: S.asset ? { kind: S.asset.kind, n: S.asset.cubes.length } : null, chunks: chunks.size, problems: problems.problems.map((p) => ({ ...p })),
     ramp: S.ramp ? { kind: S.ramp.kind || "ramp", a: S.ramp.a, b: S.ramp.b || null, ok: S.ramp.walk?.ok ?? null, reasons: S.ramp.walk?.reasons || [] } : null,
     ramps: rampDraw.filter(([m]) => m.kind === "ramp").map(([m, plan, walk]) => ({ id: m.id, rise: plan.rise, run: plan.run, width: plan.width, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })),
     fills: rampDraw.filter(([m]) => m.kind === "fill").map(([m, plan, walk]) => ({ id: m.id, block: plan.block, cells: plan.cells.length, points: m.points, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })),
-    bridges: rampDraw.filter(([m]) => m.kind === "bridge").map(([m, plan, walk]) => ({ id: m.id, rise: plan.rise, run: plan.run, width: plan.width, rows: plan.rows.length, segments: plan.segments, preset: plan.preset, span: plan.span, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })) }), pick, screenOf };
+    bridges: rampDraw.filter(([m]) => m.kind === "bridge").map(([m, plan, walk]) => ({ id: m.id, rise: plan.rise, run: plan.run, width: plan.width, rows: plan.rows.length, segments: plan.segments, preset: plan.preset, span: plan.span, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })) }), pick, screenOf, goTo: (x, z) => goTo(x, z) };
 
   return {
-    refresh() { paintMarkers(); paintPlace(); },   // (the Place card: a selected ramp's width)
-    show() { root.hidden = false; update(); },
+    refresh() { syncTool(); paintMarkers(); paintPlace(); },   // (the Place card: a selected ramp's width)
+    // shown again: the markers as the page holds them now (edited in 2D meanwhile), the page's armed tool
+    show() { root.hidden = false; syncTool(); paintMarkers(); update(); },
+    syncTool() { syncTool(); },
     hide() { root.hidden = true; showHover(null); },
     goTo(x, z) { goTo(x, z); },
-    where() { return { x: Math.round(S.x), z: Math.round(S.z), floor: S.floor === "all" ? "s" : S.floor }; },
+    where,
   };
 }

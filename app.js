@@ -7,7 +7,8 @@ import { MONSTERS } from "./monsters.js";
 import { LANGS, pickLang, translator } from "./i18n.js";
 import { parseSchedule, scheduleCode, scheduleText } from "./schedule.js";
 import { BOSSES, bossOf } from "./bosses.js";
-import { parseLever, leverCode, leverText, wallCells, rebased, MAX_WALLS } from "./lever.js";
+import { parseLever, leverCode, leverText, wallCells, MAX_WALLS } from "./lever.js";
+import * as PT from "./placetool.js";
 import * as RV from "./review.js";
 import * as ED from "./edits.js";
 import * as DR from "./draft.js";
@@ -90,6 +91,8 @@ function leverTo(m) {
 const destOf = (m) => m.dest || leverTo(m);
 // a kind whose marker can lead somewhere (rope, hole, portal)
 const leads = (kind) => ML.KINDS[ML.KIND_CODE[kind]]?.geometry === "pointdest";
+// a kind placed by one click (a point, or a point and where it leads): the 3D view places these with the rail's tool
+const pointKind = (kind) => ["point", "pointdest"].includes(ML.KINDS[ML.KIND_CODE[kind]]?.geometry);
 // the glyph of a kind or tool as a node: its SVG (static markup) or its text character
 function glyphNode(name, cls = "glyph") {
   const s = document.createElement("span");
@@ -395,6 +398,9 @@ function buildPanes(floors, view) {
     map.on("moveend", () => { paintFloorNav(p); measureLinkSoon(); loadOwnersInView(p); });
     map.setView(ll(view.x, view.z), view.zoom, { animate: false });
     map.on("move", () => { sync(p); drawLinksSoon(); });
+    // (2D + 3D: the 3D view follows the pane dragged by hand; never a move the page made itself, a resize or a pan to
+    // keep the selected marker in view)
+    map.on("dragend", () => follow2d(p));
     map.on("zoomend resize", drawLinksSoon);
     // auto labels: every name from LABEL_ZOOM in, an area's when it is wide enough on screen
     map.on("zoomend", () => { if (labelsMode === "auto") drawPane(p); });
@@ -662,13 +668,30 @@ function setDest(id, x, z, floor) {
   });
 }
 
+// one marker dragged to a cell (the 2D page's drag, the 3D view's): alone it moves there (edits.js placedAt: its
+// landing stays, a lever's walls stay put); one of a group: the whole group moves by as much. One undo step.
+function moveOne(id, x, z, floor) {
+  const m = byId(id);
+  if (!canEdit(m)) return false;
+  if (multi.has(id) && multi.size > 1) { moveGroupBy(x - m.x, z - m.z, floor !== m.floor ? floor : null); return true; }
+  let ok = false;
+  commit(() => {
+    const n = ED.placedAt(byId(id), x, z, floor);
+    if (!n) return false;
+    markers = markers.map((q) => (q.id === id ? n : q));
+    selected = id;
+    ok = true;
+  });
+  return ok;
+}
+
 function startDestPick(id) {
   if (tool === "route") finishRoute();
   destFor = id;
   selected = id;
   tool = "dest";
   applyTool();
-  toast(t("hintDestFloor"));   // the sub-bar says "tap where it leads"; this, how to reach another floor
+  if (viewMode !== "3d") toast(t("hintDestFloor"));   // the sub-bar says "tap where it leads"; this, how to reach another floor (3D: its own hint)
 }
 
 function drawDest(p, m) {
@@ -705,11 +728,10 @@ function drawDest(p, m) {
 
 function endDestPick() {
   if (tool !== "dest") return;
-  tool = destBack || "select";   // stamp mode: the place tool again
-  destBack = null;
-  const id = destFor;
-  destFor = null;
-  selected = id;
+  const id = destFor, s = PT.landed(toolState());   // stamp mode: the place tool again, so the next click starts the next pair
+  tool = s.tool; destFor = s.destFor; destBack = s.destBack;
+  // (on a phone, armed again: no drawer over the map; the marker is a tap away)
+  selected = PHONE.matches && tool !== "select" ? null : id;
   $("toast").hidden = true;   // its hint is done; on a phone it would sit over the panel
   applyTool();
 }
@@ -815,14 +837,7 @@ function drawMarker(p, m, ledge = false) {
       const [x, z] = cellOf(mk.getLatLng());
       if (multi.has(m.id)) { moveGroupBy(x - m.x, z - m.z); return; }   // one of a group: the group moves
       withCellFloor(p.floor, x, z, (floor) => {
-        commit(() => {
-          const n = byId(m.id);
-          if (!n || (n.x === x && n.z === z && n.floor === floor)) return false;
-          // a lever dragged alone: its walls and where it sends stay put (its code is relative to it)
-          if (n.fields?.pull) { const c = rebased(n.fields.pull, x - n.x, z - n.z); if (c) n.fields.pull = c; else delete n.fields.pull; }
-          n.x = x; n.z = z;
-          if (floor !== n.floor) n.floor = floor;
-        });
+        moveOne(m.id, x, z, floor);
         if (floor !== m.floor) toldFloor(p.floor, floor);
       });
     });
@@ -1181,7 +1196,9 @@ function refresh() {
   const mm = $("markMenu");
   if (mm && !mm.hidden && !(byId(menuFor) && (selected === menuFor || multi.has(menuFor)))) mm.hidden = true;
   // picking a spot for a marker that is gone or locked now (undo, delete): stop picking
-  if (["dest", "walls", "pulldest"].includes(tool) && !canEdit(byId(destFor))) { tool = "select"; destFor = null; paintTools(); }
+  // (a rope's landing asked, the rope undone: its tool stays armed, placetool.js checked)
+  if (tool === "dest" && !canEdit(byId(destFor))) { const s = PT.checked(toolState(), (id) => canEdit(byId(id))); tool = s.tool; destFor = s.destFor; destBack = s.destBack; paintTools(); }
+  if (["walls", "pulldest"].includes(tool) && !canEdit(byId(destFor))) { tool = "select"; destFor = null; paintTools(); }
   if (tool === "movegroup" && multi.size < 2) { tool = "select"; paintTools(); }
   if (ghostShown && (mode !== "review" || selected != null)) ghostShown = null;
   for (const p of panes) drawPane(p);
@@ -1195,7 +1212,7 @@ function refresh() {
   for (const id of ["redo", "redoM"]) if ($(id)) $(id).disabled = !redoStack.length || mode !== "edit";
   renderPanel();
   measureLinkSoon();
-  if (view3d && viewMode === "3d") view3d.refresh();
+  if (view3d && viewMode !== "2d") view3d.refresh();   // (3D, or 2D + 3D: both views draw every edit at once)
 }
 
 // ------------------------------------------------------------------------------------------------ tools
@@ -1254,8 +1271,11 @@ function paintTools() {
     const m = byId(destFor);
     sub.append(el("span", { class: "pick" }, dotNode(m?.kind), " " + t("pickDest")));
     sub.append(el("button", { type: "button", onclick: endDestPick }, m?.dest ? t("cancel") : t("skip")));
+    // stamp mode (the tool comes back after it): Done ends it here too (a phone has no Esc)
+    if (destBack) sub.append(el("button", { type: "button", class: "primary", title: "Esc", onclick: () => setTool("select") }, t("stampDone")));
   }
   sub.hidden = !sub.childNodes.length;
+  view3d?.syncTool?.();   // (the 3D view arms the same tool)
 }
 
 // ---- stamp mode: the place tool stays armed. For a spawn the sub-bar holds what the next one gets (monster, how
@@ -1325,6 +1345,13 @@ function endPick() {
   applyTool();
 }
 
+// the tool state both views share (placetool.js): the armed tool, the marker whose destination is asked, the tool after it
+const toolState = () => ({ tool, destFor, destBack });
+// a tool's button pressed: the same tool again (also while its rope's landing is asked) disarms it
+function pressTool(name) {
+  if (KIND_UI[name] || name === "select") name = PT.pressed(toolState(), name).tool;
+  setTool(name);
+}
 function setTool(name) {
   closeMenus();
   if (name === "legend") { showLegend(); return; }
@@ -1332,6 +1359,8 @@ function setTool(name) {
   if (name === "more") { toggleMenu("moreMenu"); return; }
   if (mode !== "edit" && name !== "select") { toast(t("reviewNoEdit")); return; }
   if (tool === "route" && name !== "route") finishRoute();
+  // an area or a route is painted on the 2D map: in 3D its tool goes there (the 3D view places points only)
+  if (viewMode === "3d" && (name === "area" || name === "route")) setView("2d");
   if (["walls", "pulldest"].includes(tool) && destFor != null) pullPending.delete(destFor);
   destFor = null;
   destBack = null;
@@ -1357,7 +1386,7 @@ const menuRow = (kind, word, help, onclick, attrs = {}) => el("button", { type: 
 
 function buildMenus() {
   const things = el("div", { id: "thingsMenu", class: "menu", role: "menu", hidden: true });
-  for (const kind of THINGS) things.append(menuRow(kind, t("kind." + kind), t("help." + kind), () => { closeMenus(); setTool(kind); }, { "data-kind": kind }));
+  for (const kind of THINGS) things.append(menuRow(kind, t("kind." + kind), t("help." + kind), () => { closeMenus(); pressTool(kind); }, { "data-kind": kind }));
   const more = el("div", { id: "moreMenu", class: "menu", role: "menu", hidden: true });
   for (const name of MORE_TOOLS) {
     const word = name === "legend" ? t("legend") : t("tool." + name);
@@ -1487,7 +1516,7 @@ function placeAt(p, x, z, floor) {
   // kind opens its panel (its name to type) and the tool goes back to Select
   if (PHONE.matches && kind === "spawn") { selected = null; refresh(); }
   // a rope, hole or portal asks at once where it leads (Skip leaves it unset); then back to the same tool
-  if (leads(kind)) { startDestPick(id); if (!PHONE.matches) destBack = kind; }
+  if (leads(kind)) { startDestPick(id); destBack = kind; paintTools(); }   // (a phone too: Done or the tool again ends it)
   else if (PHONE.matches && kind !== "spawn") setTool("select");
   else paintTools();
 }
@@ -2044,7 +2073,7 @@ function showDest(d) {
 
 // why Delete can't delete now (an i18n key; null: it can): the key, the panel's buttons and the marker menu ask this
 function whyNotDelete() {
-  return PK.whyNotDelete({ mode, tool: viewMode === "3d" ? "select" : tool, selected: byId(selected) || null, group: multi.size ? [...multi].map(byId).filter(Boolean) : null,
+  return PK.whyNotDelete({ mode, tool: viewMode !== "2d" ? "select" : tool, selected: byId(selected) || null, group: multi.size ? [...multi].map(byId).filter(Boolean) : null,
     staff: STAFF, editable: canEdit });
 }
 // a Delete that can't: a short toast says why (never a silent no-op)
@@ -2464,7 +2493,7 @@ function toolButton(name) {
   const phone = PHONE_TOOLS.includes(name), desk = name !== "things" && name !== "more";
   const cls = "tool" + (phone ? " phone" : "") + (desk ? " desk" : "");
   const attrs = { type: "button", class: cls, "data-tool": name, title: name === "things" ? t("thingsTitle") : word + (KIND_UI[name] ? ": " + t("help." + name) : ""),
-    "aria-label": word, onclick: () => setTool(name) };
+    "aria-label": word, onclick: () => pressTool(name) };
   if (name === "things" || name === "more") Object.assign(attrs, { "aria-haspopup": "menu", "aria-expanded": "false" });
   const icon = KIND_UI[name] ? dotNode(name, "glyph mk mini") : glyphNode(name, "glyph mk mini plain");
   return el("button", attrs, icon, el("span", { class: "txt" }, t("short." + name) !== "short." + name ? t("short." + name) : word));
@@ -2486,16 +2515,54 @@ function paintSeg(attr, now) {
 // 2D | 3D: the 3D edit view (map3d/view3d.js, loaded on the first switch) over the same markers and link
 const t3 = translator3(lang);
 let viewMode = "2d", view3d = null, view3dLoading = null;
-const viewSeg = () => segOf("data-view", [["2d", t3("v2d")], ["3d", t3("v3d"), t3("v3dHelp")]], viewMode, setView, t3("viewWord"));
+const viewSeg = () => segOf("data-view", [["2d", t3("v2d")], ["both", t3("vBoth"), t3("vBothHelp")], ["3d", t3("v3d"), t3("v3dHelp")]], viewMode, setView, t3("viewWord"));
+// 2D + 3D side by side: one list of markers (an edit in either shows in both at once) and one place: the 3D view moves,
+// the 2D pane follows (its centre, a zoom that shows about as much, the floor the 3D view is cut at); the 2D pane is
+// dragged, the 3D view follows; a marker placed or moved in 3D brings the pane to its floor
+let following = false, followSpan = 0;
+function follow3d(w, zoomToo = true) {
+  const p = targetPane();
+  if (!p || !w || following) return;
+  following = true;
+  try {
+    if (w.floor && w.floor !== p.floor && tileMeta.floors.includes(w.floor)) { setFloor(p, w.floor); refresh(); }
+    const size = p.map.getSize();
+    const z = zoomToo && w.span > 0 ? Math.min(5, Math.max(0, Math.floor(Math.log2(size.x / w.span)))) : p.map.getZoom();
+    if (zoomToo && w.span > 0) followSpan = w.span;
+    p.map.setView(ll(w.x, w.z), z, { animate: false });
+  } finally { following = false; }
+}
+// the 2D pane moved by hand (2D + 3D): the 3D view goes there
+function follow2d(p) {
+  if (viewMode !== "both" || following || !view3d || p !== targetPane()) return;
+  following = true;
+  try { const c = p.map.getCenter(); view3d.goTo(Math.round(c.lng), Math.round(c.lat)); } finally { following = false; }
+}
+// a marker placed or moved in the 3D view (2D + 3D): the pane shows its floor and keeps it in view
+function show2d(floor, x, z) {
+  if (viewMode !== "both") return;
+  const p = targetPane();
+  if (!p) return;
+  if (floor && floor !== p.floor && tileMeta.floors.includes(floor)) { setFloor(p, floor); refresh(); }
+  if (x != null && !p.map.getBounds().pad(-0.1).contains(ll(x, z))) { following = true; try { p.map.panTo(ll(x, z), { animate: false }); } finally { following = false; } }
+}
+// the 3D view's click with a place tool armed (the same tool as the rail's): the marker, one undo step; a rope, hole or
+// portal then asks where it leads (the next click, in 3D or on a 2D pane), and the tool is armed again after it
 function place3d(kind, x, z, floor) {
   let id = null;
-  if (mode !== "edit") return null;
+  if (mode !== "edit" || !KIND_UI[kind]) return null;
   commit(() => {
     const m = newMarker(kind, floor, { x, z });
     if (kind === "spawn") { if (stamp.monster) m.fields.monster = stamp.monster; m.fields.count = stamp.count; m.fields.radius = stamp.radius; }
     markers.push(m);
     selected = id = m.id;
   });
+  if (id == null) return null;
+  stampPlaced++;
+  const s = PT.placed(toolState(), kind, id, leads(kind));
+  if (s.tool === "dest") { startDestPick(id); destBack = s.destBack; paintTools(); }
+  else if (tool !== kind) { tool = kind; paintTools(); }
+  else paintTools();
   return id;
 }
 // the 3D view's ramp: its two ends (low, high) and its fields (map3d/ramp.js fieldsOfPlan); one undo step, selected
@@ -2561,26 +2628,40 @@ function paste3d(list, x, z, floor, fit = (m) => m) {
   return n;
 }
 async function setView(v) {
+  if (!["2d", "3d", "both"].includes(v)) v = "2d";
   if (v === viewMode && (v === "2d" || view3d)) return;
   viewMode = v;
   paintSeg("data-view", v);
-  document.body.classList.toggle("v3d", v === "3d");
+  document.body.classList.toggle("v3d", v !== "2d");
+  document.body.classList.toggle("vboth", v === "both");
+  for (const p of panes) p.map.invalidateSize({ animate: false, pan: false });   // (2D + 3D: half the width)
   if (v === "2d") {
-    if (view3d) { const w = view3d.where(); view3d.hide(); const p = targetPane(); p.map.setView(ll(w.x, w.z), Math.max(p.map.getZoom(), 2), { animate: false }); }
-    for (const p of panes) p.map.invalidateSize({ animate: false, pan: false });
+    // back to 2D: where the 3D view was, about as much of it in view, its floor; the markers drawn again as they are now
+    if (view3d) { const w = view3d.where(); view3d.hide(); follow3d({ ...w, floor: w.floor ?? byId(selected)?.floor ?? null }); }
+    refresh();
     return;
   }
-  if (view3d) { view3d.show(); return; }
+  if (view3d) { view3d.show(); if (v === "both") follow3d(view3d.where()); refresh(); return; }
   const p = targetPane(), c = p.map.getCenter();
   view3dLoading ||= import("./map3d/view3d.js").then((mod) => mod.open({
     host: $("mapArea"), lang, t, params: new URLSearchParams(location.search), tileVersion,
     start: { x: Math.round(c.lng), z: Math.round(c.lat), floor: p.floor },
     markers: () => markers, selected: () => selected, select: (id) => { selected = id; refresh(); },
-    place: place3d, setDest: (id, x, z, floor) => setDest(id, x, z, floor), paste: paste3d, placeRamp: placeRamp3d, placeBridge: placeBridge3d, placeFill: placeFill3d, edit: edit3d,
+    place: (kind, x, z, floor) => { const id = place3d(kind, x, z, floor); if (id != null) show2d(floor, x, z); return id; },
+    setDest: (id, x, z, floor) => { setDest(id, x, z, floor); show2d(floor, x, z); }, paste: paste3d,
+    // (the 3D view moved: the pane follows its centre; its zoom only when the 3D view zoomed, so a 2D zoom chosen by
+    // hand stays while the 3D view pans)
+    viewMoved: (w) => { if (viewMode === "both") follow3d(w, !followSpan || !(w.span > 0) || Math.abs(w.span / followSpan - 1) > 0.15); }, follows: () => viewMode === "both",
+    // the one armed tool (placetool.js): read it, arm one (the 3D Place card, its keys), the landing done or asked
+    tool: toolState, arm: (name) => setTool(KIND_UI[name] ? name : "select"), landed: () => endDestPick(),
+    askDest: (id) => { const m = byId(id); if (!canEdit(m) || !leads(m.kind)) return false; startDestPick(id); return true; },
+    // (a drag in 3D: on a phone the drawer stays closed, the view stays the map's)
+    move: (id, x, z, floor) => { const was = selected, ok = moveOne(id, x, z, floor); if (ok && PHONE.matches && was !== id) { selected = was; refresh(); } if (ok) show2d(floor, x, z); return ok; }, canEdit: (id) => canEdit(byId(id)), leads, placeable: (k) => !!KIND_UI[k] && pointKind(k), kindWord: (k) => t("kind." + k), placeRamp: placeRamp3d, placeBridge: placeBridge3d, placeFill: placeFill3d, edit: edit3d,
     selectedIds: () => (multi.size ? [...multi] : selected != null ? [selected] : []),
     colorOf, labelOf, showCell,
   }));
   view3d = await view3dLoading;
+  if (viewMode === "both") { follow3d(view3d.where()); refresh(); }
 }
 const modeSeg = () => segOf("data-mode", [["edit", t("edit")], ["review", t("review"), t("reviewHelp")]], mode, setMode, t("modeWord"));
 const labelsSeg = () => segOf("data-labels", [["auto", t("labelsAuto"), t("labelsAutoHelp")], ["always", t("labelsAlways")], ["never", t("labelsNever"), t("labelsNeverHelp")]], labelsMode, setLabels, t("labels"));
@@ -2989,7 +3070,7 @@ function goTo(x, z, floor, id = null) {
   let p = panes.find((q) => q.floor === floor);
   if (!p) { p = targetPane(); setFloor(p, floor); }
   p.map.setView(ll(x, z), Math.max(p.map.getZoom(), 3), { animate: false });
-  if (view3d && viewMode === "3d") view3d.goTo(x, z);   // (the 3D view too, when it is the one shown)
+  if (view3d && viewMode !== "2d") view3d.goTo(x, z);   // (the 3D view too, when it is shown)
   showCell(x, z, floor);
   if (id != null) selected = id;
   refresh();
@@ -3162,9 +3243,13 @@ async function start() {
   if (reachOn) setReach(true); else paintReachCtl();
   // read-only hooks for the page's browser tests
   Object.defineProperty(window, "__panes", { get: () => panes });   // the panes now (side by side rebuilds them)
+  // (the browser tests: the pane's centre cell; a cell's place on the screen, on the pane the floors card acts on)
+  window.__paneCentre = () => { const c = targetPane().map.getCenter(); return [Math.round(c.lng), Math.round(c.lat)]; };
+  window.__cellOnPane = (x, z) => { const p = targetPane(), q = p.map.latLngToContainerPoint(ll(x, z)), r = p.el.getBoundingClientRect(); return { x: r.left + q.x, y: r.top + q.y }; };
   window.__state = () => ({ markers: clone(markers), nextId, selected, tool, destFor, multi: [...multi], stamp: { ...stamp }, mode, undo: undoStack.length, panes: panes.map((p) => ({ floor: p.floor, spots: (p.spots || []).map((q) => q.id) })) });
   window.addEventListener("resize", drawLinksSoon);
-  if (new URLSearchParams(location.search).get("view") === "3d") setView("3d");
+  const v0 = new URLSearchParams(location.search).get("view");
+  if (v0 === "3d" || v0 === "both") setView(v0);
 }
 
 start();
