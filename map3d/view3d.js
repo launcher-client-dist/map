@@ -193,7 +193,7 @@ export async function open(api) {
         bSet.has(key) ? storeB.chunk(key).then(unpack) : null,
       ]).then(([cb, gb]) => {
         if (!chunks.has(key)) return;
-        if (cb) { ch.c = CD.decodeChunk(cb); ch.cMesh = buildC(ch.c); ch.wMesh = buildWalls(ch.c); ch.tMesh = buildTops(ch.c); still(layersC, ch.cMesh); still(wallsG, ch.wMesh); still(topsG, ch.tMesh); }
+        if (cb) { ch.c = CD.decodeChunk(cb); overlays(ch); }   // (the blocks' mesh: when shown, shownOf)
         if (gb) { ch.bMesh = buildB(parseGlb(gb)); still(layersB, ch.bMesh); }
         syncGround(ch);
       }).catch((e) => console.warn("map3d", key, e)).finally(() => { loadingN--; paintStatus(); repaintSoon(touches(ch)); draw(); });
@@ -208,11 +208,19 @@ export async function open(api) {
     }
   }
 
-  // each chunk draws the chosen look where it has it, else the next one down (Complete, Simplified, the blocks): no holes
+  // each chunk draws the chosen look where it has it, else the next one down (Complete, Simplified, the blocks): no holes.
+  // The blocks' mesh, the invisible walls and the heights are built the first time they are shown (most chunks never
+  // show them: building all three for every chunk was a third of a phone's load)
   function shownOf(ch) {
     if (S.look === "f" && ch.fMesh) return ch.fMesh;
     if (S.look !== "c" && ch.bMesh) return ch.bMesh;
+    if (!ch.cMesh && ch.c) { ch.cMesh = buildC(ch.c); still(layersC, ch.cMesh); }
     return ch.cMesh;
+  }
+  function overlays(ch) {
+    if (!ch.c) return;
+    if (S.walls && !ch.wMesh) { ch.wMesh = buildWalls(ch.c); still(wallsG, ch.wMesh); }
+    if (S.tops && !ch.tMesh) { ch.tMesh = buildTops(ch.c); still(topsG, ch.tMesh); }
   }
   function syncGround(ch) {
     const shown = shownOf(ch);
@@ -1670,7 +1678,7 @@ export async function open(api) {
 
   function applyLook() {
     layersF.visible = layersB.visible = layersC.visible = true;   // (each chunk shows one of its looks: syncGround)
-    for (const ch of chunks.values()) { loadF(ch); syncGround(ch); }
+    for (const ch of chunks.values()) { loadF(ch); overlays(ch); syncGround(ch); }
     wallsG.visible = S.walls;
     topsG.visible = S.tops;
     xray.visible = S.check;

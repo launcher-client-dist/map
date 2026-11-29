@@ -2665,7 +2665,11 @@ async function setView(v) {
   paintSeg("data-view", v);
   document.body.classList.toggle("v3d", v !== "2d");
   document.body.classList.toggle("vboth", v === "both");
-  for (const p of panes) p.map.invalidateSize({ animate: false, pan: false });   // (2D + 3D: half the width)
+  // (2D + 3D: half the width; each pane keeps its centre, where the 3D view opens: measured with its left edge still, a
+  // link's wide view moved its centre by a quarter of the width, far from the link's markers)
+  const centres = panes.map((p) => p.map.getCenter());
+  for (const p of panes) p.map.invalidateSize({ animate: false, pan: false });
+  panes.forEach((p, i) => p.map.setView(centres[i], p.map.getZoom(), { animate: false }));
   if (v === "2d") {
     // back to 2D: where the 3D view was, about as much of it in view, its floor; the markers drawn again as they are now
     if (view3d) { const w = view3d.where(); view3d.hide(); follow3d({ ...w, floor: w.floor ?? byId(selected)?.floor ?? null }); }
