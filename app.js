@@ -972,7 +972,7 @@ function drawPane(p) {
   const all = [tool, mode, labelsMode, reviewOnly, destFor, STAFF, multi.size > 0].join("|");
   if (p.drawnAll !== all || !p.drawn) { p.layer.clearLayers(); p.drawn = new Map(); p.drawnAll = all; }
   const real = p.layer, kept = new Map();
-  let redrew = false;
+  let firstNew = -1, keptAfter = false;   // (the first group drawn again in this pass; a kept one after it)
   p.spots = [];   // the point markers and end markers drawn here: [{id, layer}] (the crowded spot's stack, the hover ring)
   // draw(key, what it is drawn from, how): reused when the same, else drawn again in a group of its own
   const draw = (key, sig, fn) => {
@@ -985,11 +985,12 @@ function drawPane(p) {
       try { fn(); } finally { p.layer = real; }
       const entry = (e = { sig, group, spots: p.spots });
       p.spots = outer;
-      redrew = true;
+      if (firstNew < 0) firstNew = kept.size;
       // a layer dragged is drawn again at the next redraw even when the drag changed nothing (dropped on its own cell:
       // the full redraw used to put it back)
       group.eachLayer((l) => l.on?.("dragstart", () => { entry.sig = null; }));
     }
+    else if (firstNew >= 0) keptAfter = true;
     p.drawn.delete(key);
     kept.set(key, e);
     p.spots.push(...e.spots);
@@ -1035,7 +1036,8 @@ function drawPane(p) {
   p.drawn = kept;
   // a group drawn again went on top of the shapes: the shapes stacked again in the drawing order (areas under routes
   // under points, the selected one last), so a click on a route over an area still takes the route
-  if (redrew) for (const e of kept.values()) e.group.eachLayer((l) => l.bringToFront?.());
+  // (from the first one drawn again; nothing when every group is new, or none is: they are in order already)
+  if (keptAfter) [...kept.values()].slice(firstNew).forEach((e) => e.group.eachLayer((l) => l.bringToFront?.()));
   drawDraft(p);
 }
 

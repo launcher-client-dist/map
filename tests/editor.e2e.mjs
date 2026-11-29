@@ -229,7 +229,13 @@ try {
   assert.ok(c1[1] - c0[1] > 1, "the 3D view moved north");
   assert.ok(Math.abs(pc[0] - Math.round(c1[0])) <= 1 && Math.abs(pc[1] - Math.round(c1[1])) <= 1, `the 2D pane followed: 3D ${c1} 2D ${pc}`);
   // the 2D pane dragged: the 3D view follows
-  const mr = await B.js(`(() => { const r = document.querySelector('.pane .map').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 + 120 }; })()`);
+  // (from a point of bare map: a press on a marker or a shape would drag that instead of the map)
+  const mr = await B.js(`(() => { const r = document.querySelector('.pane .map').getBoundingClientRect();
+    for (const [u, v] of [[0.5, 0.75], [0.3, 0.75], [0.7, 0.75], [0.3, 0.3], [0.7, 0.3], [0.5, 0.85], [0.2, 0.6], [0.8, 0.6]]) {
+      const x = r.x + r.width * u, y = r.y + r.height * v, e = document.elementFromPoint(x, y);
+      if (e && !e.closest('.leaflet-marker-icon, .leaflet-tooltip, .leaflet-control') && !e.classList.contains('leaflet-interactive')) return { x, y }; }
+    return null; })()`);
+  assert.ok(mr, "a point of bare map on the pane");
   await B.drag(mr, { x: mr.x - 120, y: mr.y });
   await sleep(400);
   const pc2 = await B.js("window.__paneCentre()");
