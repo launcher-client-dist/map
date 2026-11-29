@@ -677,7 +677,7 @@ function moveOne(id, x, z, floor) {
   let ok = false;
   commit(() => {
     const n = ED.placedAt(byId(id), x, z, floor);
-    if (!n) return false;
+    if (!n) { refresh(); return false; }   // (dropped on its own cell: drawn back there)
     markers = markers.map((q) => (q.id === id ? n : q));
     selected = id;
     ok = true;
@@ -964,39 +964,80 @@ function pullEnd(p, m, d) {
 const RV_COLOR = { new: "#3ddc84", edited: "#f5a524", removed: "#ff6b6e" };
 const shown = (m) => mode !== "review" || !reviewOnly || !!rvStatus(m);
 
+// Each thing a pane draws keeps its own layer group while what it is drawn from stays the same (the marker, whether it
+// is selected, its review status, its label shown or not, a lever's wall cells), so an edit redraws the markers it
+// changed, not every marker of the map (on a phone with a long link each edit redrew about a hundred markers and
+// their labels). A change of the tool, the mode or the labels redraws everything.
 function drawPane(p) {
-  p.layer.clearLayers();
+  const all = [tool, mode, labelsMode, reviewOnly, destFor, STAFF, multi.size > 0].join("|");
+  if (p.drawnAll !== all || !p.drawn) { p.layer.clearLayers(); p.drawn = new Map(); p.drawnAll = all; }
+  const real = p.layer, kept = new Map();
+  let firstNew = -1, keptAfter = false;   // (the first group drawn again in this pass; a kept one after it)
   p.spots = [];   // the point markers and end markers drawn here: [{id, layer}] (the crowded spot's stack, the hover ring)
+  // draw(key, what it is drawn from, how): reused when the same, else drawn again in a group of its own
+  const draw = (key, sig, fn) => {
+    let e = p.drawn.get(key);
+    if (!e || e.sig !== sig) {
+      if (e) real.removeLayer(e.group);
+      const group = L.layerGroup().addTo(real), outer = p.spots;
+      p.spots = [];
+      p.layer = group;
+      try { fn(); } finally { p.layer = real; }
+      const entry = (e = { sig, group, spots: p.spots });
+      p.spots = outer;
+      if (firstNew < 0) firstNew = kept.size;
+      // a layer dragged is drawn again at the next redraw even when the drag changed nothing (dropped on its own cell:
+      // the full redraw used to put it back)
+      group.eachLayer((l) => l.on?.("dragstart", () => { entry.sig = null; }));
+    }
+    else if (firstNew >= 0) keptAfter = true;
+    p.drawn.delete(key);
+    kept.set(key, e);
+    p.spots.push(...e.spots);
+  };
+  const sigOf = (m, ledge) => JSON.stringify(m) + "|" + isSel(m) + "|" + (m.id === selected) + "|" + rvStatus(m) + "|" + labelShown(p, m) + "|" + ledge
+    + (m.kind === "lever" && m.fields?.pull ? "|" + JSON.stringify(wallCells(m, markers)) : "");
   // what this edit removed of the link as opened: a red X where each was (under the markers: a new one there takes clicks)
   // (a marker of another floor this band showed on a ledge: its X shows here too, where it was seen)
-  if (mode === "edit") for (const s of removedNow()) {
-    const v = s.floor !== p.floor && p.floor !== "s" ? ownerValue(p.floor, s.x, s.z) : 0;
-    if (s.floor === p.floor || (v && FL.cellFloor(p.floor, v) === s.floor)) drawRemoved(p, s);
+  if (mode === "edit") {
+    const gone = removedNow().filter((s) => {
+      const v = s.floor !== p.floor && p.floor !== "s" ? ownerValue(p.floor, s.x, s.z) : 0;
+      return s.floor === p.floor || (v && FL.cellFloor(p.floor, v) === s.floor);
+    });
+    if (gone.length) draw("removed", JSON.stringify(gone) + JSON.stringify(gone.map((s) => liveAtOpen.has(s.id))), () => { for (const s of gone) drawRemoved(p, s); });
   }
   const mine = markers.filter((m) => m.floor === p.floor && shown(m));
   // areas under routes under points; the selected one last
   const order = (m) => (m.cells ? 0 : m.points ? 1 : 2) + (isSel(m) ? 3 : 0);
-  for (const m of mine.sort((a, b) => order(a) - order(b))) drawMarker(p, m);
+  for (const m of mine.sort((a, b) => order(a) - order(b))) draw("m" + m.id, sigOf(m, false), () => drawMarker(p, m));
   // markers of another floor standing on a ledge this band shows (its owner pixel names their floor): drawn dimmed
   if (p.floor !== "s") for (const m of markers) {
     if (m.floor === p.floor || !shown(m)) continue;
     const at = "x" in m ? [m.x, m.z] : m.points?.[0];   // (a ramp or bridge: where its line starts)
     if (!at) continue;
     const v = ownerValue(p.floor, at[0], at[1]);
-    if (v && FL.cellFloor(p.floor, v) === m.floor) { drawMarker(p, m, true); continue; }
+    if (v && FL.cellFloor(p.floor, v) === m.floor) { draw("l" + m.id, sigOf(m, true), () => drawMarker(p, m, true)); continue; }
     // a hole in this view shows ground below: the markers of that ground's floor are drawn dimmed there too (the surface's
     // ground is the slices 0 .. 10 of the cells it is under: a spawn put on it from the 3D view is the surface's)
     const lf = lookFloor(p.floor, at[0], at[1]);
-    if (FL.seenFromAbove(m.floor, lf)) drawMarker(p, m, true);
+    if (FL.seenFromAbove(m.floor, lf)) draw("l" + m.id, sigOf(m, true), () => drawMarker(p, m, true));
   }
   // the end markers of ropes, holes and portals from other floors that land on this one (and levers that send here)
   for (const m of markers) {
     if (m.floor === p.floor || !shown(m)) continue;
-    if (m.dest && m.dest.floor === p.floor) drawDest(p, m);
     const d = leverTo(m);
-    if (d && d.floor === p.floor) pullEnd(p, m, d);
+    if ((m.dest && m.dest.floor === p.floor) || (d && d.floor === p.floor)) draw("e" + m.id, sigOf(m, false), () => {
+      if (m.dest && m.dest.floor === p.floor) drawDest(p, m);
+      if (d && d.floor === p.floor) pullEnd(p, m, d);
+    });
   }
-  if (mode === "review") for (const m of reviewDiff().removed) if (m.floor === p.floor) drawGhost(p, m);
+  if (mode === "review") for (const m of reviewDiff().removed) if (m.floor === p.floor) draw("g" + m.id, JSON.stringify(m), () => drawGhost(p, m));
+  for (const e of p.drawn.values()) real.removeLayer(e.group);   // (what is no longer drawn here)
+  p.drawn = kept;
+  // a group drawn again went on top of the shapes: the shapes stacked again in the drawing order (areas under routes
+  // under points, the selected one last), so a click on a route over an area still takes the route
+  // (from the first one drawn again; nothing when every group is new, or none is: they are in order already)
+  if (keptAfter) [...kept.values()].slice(firstNew).forEach((e) => e.group.eachLayer((l) => l.bringToFront?.()));
   drawDraft(p);
 }
 
@@ -2634,7 +2675,11 @@ async function setView(v) {
   paintSeg("data-view", v);
   document.body.classList.toggle("v3d", v !== "2d");
   document.body.classList.toggle("vboth", v === "both");
-  for (const p of panes) p.map.invalidateSize({ animate: false, pan: false });   // (2D + 3D: half the width)
+  // (2D + 3D: half the width; each pane keeps its centre, where the 3D view opens: measured with its left edge still, a
+  // link's wide view moved its centre by a quarter of the width, far from the link's markers)
+  const centres = panes.map((p) => p.map.getCenter());
+  for (const p of panes) p.map.invalidateSize({ animate: false, pan: false });
+  panes.forEach((p, i) => p.map.setView(centres[i], p.map.getZoom(), { animate: false }));
   if (v === "2d") {
     // back to 2D: where the 3D view was, about as much of it in view, its floor; the markers drawn again as they are now
     if (view3d) { const w = view3d.where(); view3d.hide(); follow3d({ ...w, floor: w.floor ?? byId(selected)?.floor ?? null }); }

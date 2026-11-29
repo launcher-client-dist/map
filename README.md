@@ -153,8 +153,17 @@ is the one the 2D page makes.
   `objects.json`, the models (`<kind>.glb.gz`, `a<actor type>.glb.gz`: glTF binary, positions quantized, a colour per
   vertex, gzipped) and a 64 px icon per monster. Files: `map3d/cdata.js` (the grid and the check, no DOM),
   `map3d/glb.js` (the models' reader, no DOM), `map3d/objects3d.js` (markers and models), `map3d/drag.js` (a drag's
-  hit test and where it draws the marker, no DOM), `map3d/words3d.js` (the words), `tests/map3d.test.mjs` (in `npm
-  test`), `tests/map3d.e2e.mjs` (Edge, clicks: `npm run e2e3d`).
+  hit test and where it draws the marker, no DOM), `map3d/heights.js` (the drawn ground's height at each cell, from a
+  chunk's triangles walked once: where markers and spawn areas stand, no DOM; `tests/heights.test.mjs`),
+  `map3d/words3d.js` (the words), `tests/map3d.test.mjs` (in `npm test`), `tests/map3d.e2e.mjs` (Edge, clicks: `npm run
+  e2e3d`).
+- **Speed:** a chunk's meshes are fixed in place once loaded (each frame skips their matrices); the blocks' mesh, the
+  invisible walls and the heights are built the first time they are shown; the markers are drawn again when a chunk
+  they touch arrives (not every chunk), and the models, labels and a ramp's or bridge's pieces are kept between
+  repaints. The 2D panes keep each marker's layers and redraw only those an edit changed. `tests/perf.bench.mjs`
+  (Edge headless, not in `npm test`) measures a link's 2D, 3D, 2D + 3D and a phone with its CPU slowed 4x: the time to
+  a usable map, long tasks, frames while panning, turning and dragging, the markers' repaints and GPU memory; `--root`
+  serves another checkout (main) for a before / after.
 
 ## The link
 

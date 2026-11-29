@@ -26,7 +26,10 @@ export function createObjects(THREE, { base, t, onChange = () => {} }) {
   const models = new Map();    // key -> {geo, scale, size} once loaded
   const loading = new Map();   // key -> Promise
   let index = { props: {}, monsters: {} };
+  // (shared by every repaint: userData.keep tells the view's disposal to leave them, so a repaint neither drops the
+  // models' geometry from the GPU nor sends it again)
   const modelMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
+  modelMat.userData.keep = true;
   const icons = new Map();
   const entry = (key) => index.props[key] || index.monsters[key];
 
@@ -43,6 +46,7 @@ export function createObjects(THREE, { base, t, onChange = () => {} }) {
         geo.setAttribute("color", new THREE.BufferAttribute(p.color.array, 4, true));
         geo.setIndex(new THREE.BufferAttribute(p.index.array, 1));
         geo.computeBoundingSphere();
+        geo.userData.keep = true;
         models.set(key, { geo, scale: g.scale, size: e.size });
         onChange();
       } catch (err) { console.warn("map3d objects", key, err); models.set(key, null); }
@@ -57,13 +61,28 @@ export function createObjects(THREE, { base, t, onChange = () => {} }) {
   const mats = new Map();
   const mat = (hex, opts = {}) => {
     const k = hex + JSON.stringify(opts);
-    if (!mats.has(k)) mats.set(k, new THREE.MeshLambertMaterial({ color: hex, ...opts }));
+    if (!mats.has(k)) { const m = new THREE.MeshLambertMaterial({ color: hex, ...opts }); m.userData.keep = true; mats.set(k, m); }
     return mats.get(k);
   };
   const basic = (hex, opts = {}) => new THREE.MeshBasicMaterial({ color: hex, transparent: true, ...opts });
 
   // ---- sprites: a label pill, a count badge, a monster's icon (always facing the camera, drawn over the ground)
-  function textSprite(text, { bg = "#11151bee", fg = "#ffffff", border = null, h = 0.42, bold = true } = {}) {
+  // a label's picture is drawn once per text and look, and kept (each repaint used to draw it again and never free it)
+  const labels = new Map();
+  function textSprite(text, opts = {}) {
+    const key = text + "" + JSON.stringify(opts);
+    let e = labels.get(key);
+    if (!e) {
+      if (labels.size > 600) { for (const x of labels.values()) x.tex.dispose(); labels.clear(); }
+      e = labelPicture(text, opts);
+      labels.set(key, e);
+    }
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: e.tex, depthTest: false, transparent: true }));
+    s.scale.set(e.sx, e.sy, 1);
+    s.renderOrder = 8;
+    return s;
+  }
+  function labelPicture(text, { bg = "#11151bee", fg = "#ffffff", border = null, h = 0.42, bold = true } = {}) {
     const c = document.createElement("canvas"), g = c.getContext("2d"), px = 64;
     const font = `${bold ? 700 : 500} ${px * 0.62}px "Segoe UI", system-ui, sans-serif`;
     g.font = font;
@@ -78,10 +97,8 @@ export function createObjects(THREE, { base, t, onChange = () => {} }) {
     g.fillText(text, w / 2, px / 2 + 2);
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 4;
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-    s.scale.set((h * w) / px, h, 1);
-    s.renderOrder = 8;
-    return s;
+    tex.userData.keep = true;
+    return { tex, sx: (h * w) / px, sy: h };
   }
   function iconSprite(name, size, ring) {
     const file = index.monsters?.[name]?.icon;

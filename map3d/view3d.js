@@ -16,6 +16,7 @@ import * as RP from "./ramp.js";
 import * as BR from "./bridge.js";
 import * as FL from "./fill.js";
 import * as DG from "./drag.js";
+import { heightGrid, surfaceAt } from "./heights.js";
 
 const BASE = new URL("./", import.meta.url);
 // the game's camera (the staff tools' gamecam.py, measured on the real client): FOV 25° vertical, pitched 57° down, the
@@ -152,8 +153,35 @@ export async function open(api) {
   let loadingN = 0;
   // the floors' and markers' repaint after chunks arrive: once a tick however many chunks came (each used to repaint every
   // marker, 96 markers a chunk, between the downloads)
-  let repaintT = 0;
-  function repaintSoon() { if (!repaintT) repaintT = setTimeout(() => { repaintT = 0; paintFloors(); paintMarkers(); draw(); }, 60); }
+  // (a chunk none of the markers touches repaints the floors only: the markers' repaint is the costly part)
+  let repaintT = 0, repaintM = false;
+  function repaintSoon(markersToo = true) {
+    repaintM ||= markersToo;
+    if (!repaintT) repaintT = setTimeout(() => { repaintT = 0; paintFloors(); if (repaintM) paintMarkers(); repaintM = false; draw(); }, 60);
+  }
+  // does a marker stand, land, reach (a spawn's radius) or run (an area, a route, a ramp) in this chunk's cells?
+  function touches(ch) {
+    const x0 = ch.a * 16 - 8, z0 = ch.b * 16 - 8, inside = (x, z, r = 0) => x + r >= x0 - 1 && x - r < x0 + 17 && z + r >= z0 - 1 && z - r < z0 + 17;
+    for (const m of api.markers()) {
+      if ("x" in m && inside(m.x, m.z, +m.fields?.radius || 0)) return true;
+      if (m.dest && inside(m.dest.x, m.dest.z)) return true;
+      if (m.cells?.some(([x, z]) => inside(x, z))) return true;
+      if (m.points?.length) {   // (a route, ramp, bridge or fill: its box, so a long bridge's middle chunk counts too)
+        const xs = m.points.map((q) => q[0]), zs = m.points.map((q) => q[1]), lx = Math.min(...xs), hx = Math.max(...xs), lz = Math.min(...zs), hz = Math.max(...zs);
+        if (hx >= x0 - 2 && lx < x0 + 18 && hz >= z0 - 2 && lz < z0 + 18) return true;
+      }
+    }
+    return false;
+  }
+  // a chunk's meshes never move: added to their layer, their world matrices are worked out once (with the world's mirror:
+  // after the add), and each frame's update skips them (it walked every node of every chunk each frame); picking and the
+  // heights read these matrices
+  function still(parent, obj) {
+    parent.add(obj);
+    obj.updateWorldMatrix(true, true);
+    obj.matrixWorldAutoUpdate = false;
+    return obj;
+  }
   function stream() {
     const want = wantNearest(), keys = new Set(want.map(([a, b]) => CD.chunkKey(a, b)));
     for (const [a, b] of want) {
@@ -169,10 +197,10 @@ export async function open(api) {
         bSet.has(key) ? storeB.chunk(key).then(unpack) : null,
       ]).then(([cb, gb]) => {
         if (!chunks.has(key)) return;
-        if (cb) { ch.c = CD.decodeChunk(cb); ch.cMesh = buildC(ch.c); ch.wMesh = buildWalls(ch.c); ch.tMesh = buildTops(ch.c); layersC.add(ch.cMesh); wallsG.add(ch.wMesh); topsG.add(ch.tMesh); }
-        if (gb) { ch.bMesh = buildB(parseGlb(gb)); layersB.add(ch.bMesh); }
+        if (cb) { ch.c = CD.decodeChunk(cb); overlays(ch); }   // (the blocks' mesh: when shown, shownOf)
+        if (gb) { ch.bMesh = buildB(parseGlb(gb)); still(layersB, ch.bMesh); }
         syncGround(ch);
-      }).catch((e) => console.warn("map3d", key, e)).finally(() => { surfaceMemo.clear(); loadingN--; paintStatus(); repaintSoon(); draw(); });
+      }).catch((e) => console.warn("map3d", key, e)).finally(() => { loadingN--; paintStatus(); repaintSoon(touches(ch)); draw(); });
     }
     pumpF();   // (the camera may have moved: the queue picks its nearest next)
     // far chunks go (memory)
@@ -184,11 +212,19 @@ export async function open(api) {
     }
   }
 
-  // each chunk draws the chosen look where it has it, else the next one down (Complete, Simplified, the blocks): no holes
+  // each chunk draws the chosen look where it has it, else the next one down (Complete, Simplified, the blocks): no holes.
+  // The blocks' mesh, the invisible walls and the heights are built the first time they are shown (most chunks never
+  // show them: building all three for every chunk was a third of a phone's load)
   function shownOf(ch) {
     if (S.look === "f" && ch.fMesh) return ch.fMesh;
     if (S.look !== "c" && ch.bMesh) return ch.bMesh;
+    if (!ch.cMesh && ch.c) { ch.cMesh = buildC(ch.c); still(layersC, ch.cMesh); }
     return ch.cMesh;
+  }
+  function overlays(ch) {
+    if (!ch.c) return;
+    if (S.walls && !ch.wMesh) { ch.wMesh = buildWalls(ch.c); still(wallsG, ch.wMesh); }
+    if (S.tops && !ch.tMesh) { ch.tMesh = buildTops(ch.c); still(topsG, ch.tMesh); }
   }
   function syncGround(ch) {
     const shown = shownOf(ch);
@@ -266,7 +302,7 @@ export async function open(api) {
       g.scene.traverse((n) => { if (n.isMesh) n.material = fullMaterial(n.material, !!n.geometry.attributes.color); });
       if (!chunks.has(key)) return;
       ch.fMesh = g.scene;
-      layersF.add(ch.fMesh);
+      still(layersF, ch.fMesh);
       syncGround(ch);
       draw();
     }).catch((e) => console.warn("map3d full", key, e)).finally(() => { ch.fLoading = false; fActive--; pumpF(); });
@@ -482,27 +518,33 @@ export async function open(api) {
   }
   // the drawn ground's height at a cell (the Simplified meshes smooth the cubes: a swamp's ground
   // sits up to a cube over its cube tops), so a spawn's area and its monsters sit on what is drawn; else the cube top
-  const downRay = new THREE.Raycaster();
-  const surfaceMemo = new Map();   // "x,z,floor" -> height (a chunk's mesh only changes when it loads: cleared then)
+  // (the height a ray down from just over the layer meets first on the Simplified ground, without its props and water:
+  // heights.js walks each chunk's triangles once, the first time one of its cells is asked)
   function surfaceOf(x, z, floor) {
     const f = standOf(x, z, floor);
     if (f == null || S.look === "c") return f;   // (Complete: the Simplified ground mesh, the same ground without its props)
-    const key = x + "," + z + "," + floor;
-    if (surfaceMemo.has(key)) return surfaceMemo.get(key);
-    world.updateMatrixWorld(true);   // (a chunk added since the last frame has no world matrix yet: the ray would miss it)
     const [a, b] = CD.chunkOf(x, z), ch = chunks.get(CD.chunkKey(a, b));
-    if (!ch?.bMesh) return f;   // (not memoized: its mesh is still on the way)
-    downRay.set(new THREE.Vector3(x, f + 1.6, -z), new THREE.Vector3(0, -1, 0));
-    downRay.far = 3;
-    const hit = downRay.intersectObjects(ch.bMesh.children.filter((o) => !o.userData.props && !o.userData.water), false)[0];
-    const y = hit ? hit.point.y : f;
-    surfaceMemo.set(key, y);
-    return y;
+    if (!ch?.bMesh) return f;   // (its mesh is still on the way)
+    ch.heights ||= heightGrid(groundTris(ch.bMesh));
+    return surfaceAt(ch.heights, x, z, f) ?? f;
+  }
+  // a Simplified chunk's ground triangles (its props and water left out) in game coordinates: 9 numbers each
+  function groundTris(grp) {
+    const out = [], v = new THREE.Vector3();
+    for (const mesh of grp.children) {
+      if (mesh.userData.props || mesh.userData.water || !mesh.geometry) continue;
+      const pos = mesh.geometry.attributes.position, idx = mesh.geometry.index, mw = mesh.matrixWorld;
+      const n = pos.count, P = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mw); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = -v.z; }
+      const corner = idx ? (k) => idx.getX(k) : (k) => k, count = idx ? idx.count : n;
+      for (let k = 0; k + 2 < count; k += 3) for (let j = 0; j < 3; j++) { const q = corner(k + j) * 3; out.push(P[q], P[q + 1], P[q + 2]); }
+    }
+    return out;
   }
   const matCache = new Map();
   const mat = (hex, opts = {}) => {
     const key = hex + JSON.stringify(opts);
-    if (!matCache.has(key)) matCache.set(key, new THREE.MeshLambertMaterial({ color: hex, ...opts }));
+    if (!matCache.has(key)) { const m = new THREE.MeshLambertMaterial({ color: hex, ...opts }); m.userData.keep = true; matCache.set(key, m); }
     return matCache.get(key);
   };
   function shape(kind, color, sel, radius) {
@@ -564,9 +606,22 @@ export async function open(api) {
     return g;
   }
   function disposeGroup(g) {
-    for (const o of [...g.children]) { g.remove(o); o.traverse((n) => { n.geometry?.dispose(); if (n.material && !matCache.has(n.material)) n.material.dispose?.(); }); }
+    // (shared ones stay: a cached material, a model's geometry, a label's picture; userData.keep marks them)
+    const drop = (r) => { if (r && !r.userData?.keep) r.dispose?.(); };
+    for (const o of [...g.children]) { g.remove(o); o.traverse((n) => { drop(n.geometry); for (const m of [n.material].flat()) drop(m); }); }
+  }
+  // a ramp's, bridge's or fill's plan, walk and pieces, kept while the marker, its selection, the prefabs and the chunks
+  // under it are the same (its pieces' edges were built again at every repaint: most of a repaint on a phone)
+  const lineKept = new Map();   // id -> {sig, plan, walk, group}
+  function lineSig(m, sel) {
+    const xs = m.points.map((q) => q[0]), zs = m.points.map((q) => q[1]);
+    const [a0, b0] = CD.chunkOf(Math.min(...xs) - 1, Math.min(...zs) - 1), [a1, b1] = CD.chunkOf(Math.max(...xs) + 1, Math.max(...zs) + 1);
+    let have = "";
+    for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) have += chunks.get(CD.chunkKey(a, b))?.c ? "1" : "0";
+    return JSON.stringify([m.kind, m.points, m.fields, m.floor]) + "|" + (m.id === sel) + "|" + PREFABS.length + "|" + have;
   }
   function paintMarkers() {
+    for (const e of lineKept.values()) if (e.group) marksG.remove(e.group);   // (kept: not disposed with the rest)
     disposeGroup(marksG);
     disposeGroup(xray);
     const list = DG.withDrag(api.markers(), S.dragAt);   // (a marker being dragged: drawn where it would go)
@@ -576,11 +631,20 @@ export async function open(api) {
     for (const p of problems.problems) bad.set(p.id + ":" + p.end, p);
     // the ramps and bridges: their pieces and their walk, a problem row each when it doesn't walk both ways
     rampDraw = [];
+    const lineSeen = new Set();
     for (const m of list) {
-      if (!isLine(m.kind)) continue;
-      const plan = LINE[m.kind].ofMarker(m);
+      if (!isLine(m.kind) || !m.points?.length) continue;
+      const sig = lineSig(m, sel);
+      let e = lineKept.get(m.id);
+      if (!e || e.sig !== sig) {
+        if (e?.group) disposeGroup(e.group);
+        const plan = LINE[m.kind].ofMarker(m);
+        e = { sig, plan, walk: plan ? LINE[m.kind].check(plan) : null, group: null };
+        lineKept.set(m.id, e);
+      }
+      lineSeen.add(m.id);
+      const plan = e.plan, walk = e.walk;
       if (!plan) continue;
-      const walk = LINE[m.kind].check(plan);
       rampDraw.push([m, plan, walk]);
       if (!walk) { problems.passed.unloaded = (problems.passed.unloaded || 0) + 1; continue; }
       const pk = m.kind === "bridge" ? "bridges" : m.kind === "fill" ? "fills" : "ramps";
@@ -589,6 +653,7 @@ export async function open(api) {
       problems.problems.unshift({ id: m.id, kind: m.kind, end: m.kind, x: r0.x ?? plan.lo.x, z: r0.z ?? plan.lo.z, floor: m.floor, level: "bad",
         reasons: walk.reasons, ramp: true, stand: null, f: plan.lo.f });
     }
+    for (const [id, e] of lineKept) if (!lineSeen.has(id)) { if (e.group) disposeGroup(e.group); lineKept.delete(id); }   // (deleted ones)
     pins = [];
     let n = 0;
     for (const p of problems.problems) {
@@ -598,8 +663,8 @@ export async function open(api) {
     }
     for (const m of list) {
       if (isLine(m.kind)) {
-        const d = rampDraw.find(([r]) => r === m);
-        if (d) { const g = LINE[m.kind].group(d[1], d[2], m.id === sel); g.userData.id = m.id; marksG.add(g); }
+        const d = rampDraw.find(([r]) => r === m), e = lineKept.get(m.id);
+        if (d && e) { e.group ||= LINE[m.kind].group(d[1], d[2], m.id === sel); e.group.userData.id = m.id; marksG.add(e.group); }
         continue;
       }
       if (m.cells || m.points) { const g = areaOrRoute(m); if (g) marksG.add(g); continue; }
@@ -1638,8 +1703,7 @@ export async function open(api) {
 
   function applyLook() {
     layersF.visible = layersB.visible = layersC.visible = true;   // (each chunk shows one of its looks: syncGround)
-    for (const ch of chunks.values()) { loadF(ch); syncGround(ch); }
-    surfaceMemo.clear();
+    for (const ch of chunks.values()) { loadF(ch); overlays(ch); syncGround(ch); }
     wallsG.visible = S.walls;
     topsG.visible = S.tops;
     xray.visible = S.check;

@@ -15,13 +15,16 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const ASSETS = process.env.OG_ASSETS ? `&assets=${encodeURIComponent(process.env.OG_ASSETS)}` : "";
 
-// the browser and the server; { width, height, mobile, shots }: the window (a phone: touch and its width), where pictures go
-export async function launch({ width = 1440, height = 900, shots = null } = {}) {
+// the browser and the server; { width, height, shots, root }: the window, where pictures go, the folder served (another
+// checkout of the page: a benchmark's "before")
+// patch(path, text): a served file's text changed on the fly (a benchmark's counters; never the files on disk)
+export async function launch({ width = 1440, height = 900, shots = null, root = ROOT, patch = null } = {}) {
   const server = createServer(async (req, res) => {
     let path = decodeURIComponent(new URL(req.url, "http://x").pathname);
     if (path.endsWith("/")) path += "index.html";
     try {
-      const body = await readFile(join(ROOT, path));
+      let body = await readFile(join(root, path));
+      if (patch && /\.(js|html)$/.test(path)) { const t = patch(path, body.toString()); if (t != null) body = Buffer.from(t); }
       res.writeHead(200, { "content-type": TYPES[extname(path)] || "application/octet-stream" });
       res.end(body);
     } catch { res.writeHead(404); res.end(); }
