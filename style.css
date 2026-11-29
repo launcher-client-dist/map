@@ -490,6 +490,15 @@ body.v3d #panesBox, body.v3d #floorCard, body.v3d #reachCtl, body.v3d #labelsCtl
 body:not(.v3d) #view3d { display: none; }
 #view3d { position: absolute; inset: 0; z-index: 1002; overflow: hidden; background: var(--map); }
 #view3d[hidden] { display: none; }
+/* 2D + 3D side by side (a phone: one over the other): the 2D panes on the left, the 3D view on the right; the 2D
+   floating controls stay hidden (the 3D view has its own) */
+body.vboth #panesBox { visibility: visible; flex: 0 0 50%; max-width: 50%; }
+body.vboth #view3d { left: 50%; border-left: 2px solid var(--line); }
+@media (max-width: 720px) {
+  body.vboth #mapArea { flex-direction: column; }
+  body.vboth #panesBox { flex: 0 0 42%; max-width: none; max-height: 42%; }
+  body.vboth #view3d { left: 0; top: 42%; border-left: 0; border-top: 2px solid var(--line); }
+}
 .v3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
 .v3d-msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 24px; text-align: center; }
 .v3d-card { position: absolute; background: #171b22eb; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px #0009;
@@ -557,6 +566,12 @@ body:not(.v3d) #view3d { display: none; }
   .v3d-place { width: calc(100% - 20px); }
   .v3d-minibox, .v3d-floors { display: none; }
 }
+/* a narrow 3D view (2D + 3D side by side): smaller cards, no corner map (the 2D map is beside it), a short problems list */
+#view3d.narrow .v3d-minibox { display: none; }
+#view3d.narrow .v3d-card button { padding: 2px 7px; font-size: 12px; min-height: 26px; }
+#view3d.narrow .v3d-problems { width: min(260px, calc(100% - 20px)); max-height: 92px; }
+#view3d.narrow .v3d-floors { width: 136px; }
+#view3d.narrow .v3d-stops { max-height: 140px; }
 /* the canvas alone (?clean=1: close-up pictures) */
 #view3d.clean .v3d-card, #view3d.clean .v3d-top, #view3d.clean .v3d-hint, #view3d.clean .v3d-tip, #view3d.clean .v3d-status { display: none !important; }
 /* the floor slider (top: all floors) with its stops beside it, the section cut under it */

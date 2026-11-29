@@ -1,6 +1,23 @@
 // Edits of several markers at once (multi-select, duplicate): no DOM, the page and its tests share it. Each returns new
 // markers; the page commits the result as one undo step.
-import { remapArea } from "./lever.js";
+import { remapArea, rebased } from "./lever.js";
+
+// one marker dragged to a cell (x, z) on a floor, alone: the 2D page's drag and the 3D view's drag. Its destination
+// stays where it leads (a rope's landing is its own end marker, dragged apart); a lever's walls and where it sends stay
+// put (its code is relative to it). null when nothing changes.
+export function placedAt(m, x, z, floor) {
+  if (!("x" in m) || (m.x === x && m.z === z && m.floor === floor)) return null;
+  const n = structuredClone(m);
+  if (n.fields?.pull) { const c = rebased(n.fields.pull, x - n.x, z - n.z); if (c) n.fields.pull = c; else delete n.fields.pull; }
+  n.x = x; n.z = z; n.floor = floor;
+  return n;
+}
+
+// a destination (a rope's landing, a portal's exit) dragged to a cell on a floor; null when nothing changes
+export function destAt(m, x, z, floor) {
+  if (!m.dest || (m.dest.x === x && m.dest.z === z && m.dest.floor === floor)) return null;
+  return { ...structuredClone(m), dest: { x, z, floor } };
+}
 
 // a marker moved by (dx, dz): its point, cells or route points, and its destination when on the same floor (a rope's
 // landing on another floor stays where it is unless `dest` says to move it too)
