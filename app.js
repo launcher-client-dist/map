@@ -964,39 +964,70 @@ function pullEnd(p, m, d) {
 const RV_COLOR = { new: "#3ddc84", edited: "#f5a524", removed: "#ff6b6e" };
 const shown = (m) => mode !== "review" || !reviewOnly || !!rvStatus(m);
 
+// Each thing a pane draws keeps its own layer group while what it is drawn from stays the same (the marker, whether it
+// is selected, its review status, its label shown or not, a lever's wall cells), so an edit redraws the markers it
+// changed, not every marker of the map (on a phone with a long link each edit redrew about a hundred markers and
+// their labels). A change of the tool, the mode or the labels redraws everything.
 function drawPane(p) {
-  p.layer.clearLayers();
+  const all = [tool, mode, labelsMode, reviewOnly, destFor, STAFF, multi.size > 0].join("|");
+  if (p.drawnAll !== all || !p.drawn) { p.layer.clearLayers(); p.drawn = new Map(); p.drawnAll = all; }
+  const real = p.layer, kept = new Map();
   p.spots = [];   // the point markers and end markers drawn here: [{id, layer}] (the crowded spot's stack, the hover ring)
+  // draw(key, what it is drawn from, how): reused when the same, else drawn again in a group of its own
+  const draw = (key, sig, fn) => {
+    let e = p.drawn.get(key);
+    if (!e || e.sig !== sig) {
+      if (e) real.removeLayer(e.group);
+      const group = L.layerGroup().addTo(real), outer = p.spots;
+      p.spots = [];
+      p.layer = group;
+      try { fn(); } finally { p.layer = real; }
+      e = { sig, group, spots: p.spots };
+      p.spots = outer;
+    }
+    p.drawn.delete(key);
+    kept.set(key, e);
+    p.spots.push(...e.spots);
+  };
+  const sigOf = (m, ledge) => JSON.stringify(m) + "|" + isSel(m) + "|" + (m.id === selected) + "|" + rvStatus(m) + "|" + labelShown(p, m) + "|" + ledge
+    + (m.kind === "lever" && m.fields?.pull ? "|" + JSON.stringify(wallCells(m, markers)) : "");
   // what this edit removed of the link as opened: a red X where each was (under the markers: a new one there takes clicks)
   // (a marker of another floor this band showed on a ledge: its X shows here too, where it was seen)
-  if (mode === "edit") for (const s of removedNow()) {
-    const v = s.floor !== p.floor && p.floor !== "s" ? ownerValue(p.floor, s.x, s.z) : 0;
-    if (s.floor === p.floor || (v && FL.cellFloor(p.floor, v) === s.floor)) drawRemoved(p, s);
+  if (mode === "edit") {
+    const gone = removedNow().filter((s) => {
+      const v = s.floor !== p.floor && p.floor !== "s" ? ownerValue(p.floor, s.x, s.z) : 0;
+      return s.floor === p.floor || (v && FL.cellFloor(p.floor, v) === s.floor);
+    });
+    if (gone.length) draw("removed", JSON.stringify(gone) + JSON.stringify(gone.map((s) => liveAtOpen.has(s.id))), () => { for (const s of gone) drawRemoved(p, s); });
   }
   const mine = markers.filter((m) => m.floor === p.floor && shown(m));
   // areas under routes under points; the selected one last
   const order = (m) => (m.cells ? 0 : m.points ? 1 : 2) + (isSel(m) ? 3 : 0);
-  for (const m of mine.sort((a, b) => order(a) - order(b))) drawMarker(p, m);
+  for (const m of mine.sort((a, b) => order(a) - order(b))) draw("m" + m.id, sigOf(m, false), () => drawMarker(p, m));
   // markers of another floor standing on a ledge this band shows (its owner pixel names their floor): drawn dimmed
   if (p.floor !== "s") for (const m of markers) {
     if (m.floor === p.floor || !shown(m)) continue;
     const at = "x" in m ? [m.x, m.z] : m.points?.[0];   // (a ramp or bridge: where its line starts)
     if (!at) continue;
     const v = ownerValue(p.floor, at[0], at[1]);
-    if (v && FL.cellFloor(p.floor, v) === m.floor) { drawMarker(p, m, true); continue; }
+    if (v && FL.cellFloor(p.floor, v) === m.floor) { draw("l" + m.id, sigOf(m, true), () => drawMarker(p, m, true)); continue; }
     // a hole in this view shows ground below: the markers of that ground's floor are drawn dimmed there too (the surface's
     // ground is the slices 0 .. 10 of the cells it is under: a spawn put on it from the 3D view is the surface's)
     const lf = lookFloor(p.floor, at[0], at[1]);
-    if (FL.seenFromAbove(m.floor, lf)) drawMarker(p, m, true);
+    if (FL.seenFromAbove(m.floor, lf)) draw("l" + m.id, sigOf(m, true), () => drawMarker(p, m, true));
   }
   // the end markers of ropes, holes and portals from other floors that land on this one (and levers that send here)
   for (const m of markers) {
     if (m.floor === p.floor || !shown(m)) continue;
-    if (m.dest && m.dest.floor === p.floor) drawDest(p, m);
     const d = leverTo(m);
-    if (d && d.floor === p.floor) pullEnd(p, m, d);
+    if ((m.dest && m.dest.floor === p.floor) || (d && d.floor === p.floor)) draw("e" + m.id, sigOf(m, false), () => {
+      if (m.dest && m.dest.floor === p.floor) drawDest(p, m);
+      if (d && d.floor === p.floor) pullEnd(p, m, d);
+    });
   }
-  if (mode === "review") for (const m of reviewDiff().removed) if (m.floor === p.floor) drawGhost(p, m);
+  if (mode === "review") for (const m of reviewDiff().removed) if (m.floor === p.floor) draw("g" + m.id, JSON.stringify(m), () => drawGhost(p, m));
+  for (const e of p.drawn.values()) real.removeLayer(e.group);   // (what is no longer drawn here)
+  p.drawn = kept;
   drawDraft(p);
 }
 

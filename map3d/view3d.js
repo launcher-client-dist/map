@@ -16,6 +16,7 @@ import * as RP from "./ramp.js";
 import * as BR from "./bridge.js";
 import * as FL from "./fill.js";
 import * as DG from "./drag.js";
+import { heightGrid, surfaceAt } from "./heights.js";
 
 const BASE = new URL("./", import.meta.url);
 // the game's camera (the staff tools' gamecam.py, measured on the real client): FOV 25° vertical, pitched 57° down, the
@@ -152,8 +153,31 @@ export async function open(api) {
   let loadingN = 0;
   // the floors' and markers' repaint after chunks arrive: once a tick however many chunks came (each used to repaint every
   // marker, 96 markers a chunk, between the downloads)
-  let repaintT = 0;
-  function repaintSoon() { if (!repaintT) repaintT = setTimeout(() => { repaintT = 0; paintFloors(); paintMarkers(); draw(); }, 60); }
+  // (a chunk none of the markers touches repaints the floors only: the markers' repaint is the costly part)
+  let repaintT = 0, repaintM = false;
+  function repaintSoon(markersToo = true) {
+    repaintM ||= markersToo;
+    if (!repaintT) repaintT = setTimeout(() => { repaintT = 0; paintFloors(); if (repaintM) paintMarkers(); repaintM = false; draw(); }, 60);
+  }
+  // does a marker stand, land, reach (a spawn's radius) or run (an area, a route, a ramp) in this chunk's cells?
+  function touches(ch) {
+    const x0 = ch.a * 16 - 8, z0 = ch.b * 16 - 8, inside = (x, z, r = 0) => x + r >= x0 - 1 && x - r < x0 + 17 && z + r >= z0 - 1 && z - r < z0 + 17;
+    for (const m of api.markers()) {
+      if ("x" in m && inside(m.x, m.z, +m.fields?.radius || 0)) return true;
+      if (m.dest && inside(m.dest.x, m.dest.z)) return true;
+      if ((m.cells || m.points || []).some(([x, z]) => inside(x, z, m.points ? 16 : 0))) return true;
+    }
+    return false;
+  }
+  // a chunk's meshes never move: added to their layer, their world matrices are worked out once (with the world's mirror:
+  // after the add), and each frame's update skips them (it walked every node of every chunk each frame); picking and the
+  // heights read these matrices
+  function still(parent, obj) {
+    parent.add(obj);
+    obj.updateWorldMatrix(true, true);
+    obj.matrixWorldAutoUpdate = false;
+    return obj;
+  }
   function stream() {
     const want = wantNearest(), keys = new Set(want.map(([a, b]) => CD.chunkKey(a, b)));
     for (const [a, b] of want) {
@@ -169,10 +193,10 @@ export async function open(api) {
         bSet.has(key) ? storeB.chunk(key).then(unpack) : null,
       ]).then(([cb, gb]) => {
         if (!chunks.has(key)) return;
-        if (cb) { ch.c = CD.decodeChunk(cb); ch.cMesh = buildC(ch.c); ch.wMesh = buildWalls(ch.c); ch.tMesh = buildTops(ch.c); layersC.add(ch.cMesh); wallsG.add(ch.wMesh); topsG.add(ch.tMesh); }
-        if (gb) { ch.bMesh = buildB(parseGlb(gb)); layersB.add(ch.bMesh); }
+        if (cb) { ch.c = CD.decodeChunk(cb); ch.cMesh = buildC(ch.c); ch.wMesh = buildWalls(ch.c); ch.tMesh = buildTops(ch.c); still(layersC, ch.cMesh); still(wallsG, ch.wMesh); still(topsG, ch.tMesh); }
+        if (gb) { ch.bMesh = buildB(parseGlb(gb)); still(layersB, ch.bMesh); }
         syncGround(ch);
-      }).catch((e) => console.warn("map3d", key, e)).finally(() => { surfaceMemo.clear(); loadingN--; paintStatus(); repaintSoon(); draw(); });
+      }).catch((e) => console.warn("map3d", key, e)).finally(() => { loadingN--; paintStatus(); repaintSoon(touches(ch)); draw(); });
     }
     pumpF();   // (the camera may have moved: the queue picks its nearest next)
     // far chunks go (memory)
@@ -266,7 +290,7 @@ export async function open(api) {
       g.scene.traverse((n) => { if (n.isMesh) n.material = fullMaterial(n.material, !!n.geometry.attributes.color); });
       if (!chunks.has(key)) return;
       ch.fMesh = g.scene;
-      layersF.add(ch.fMesh);
+      still(layersF, ch.fMesh);
       syncGround(ch);
       draw();
     }).catch((e) => console.warn("map3d full", key, e)).finally(() => { ch.fLoading = false; fActive--; pumpF(); });
@@ -482,27 +506,33 @@ export async function open(api) {
   }
   // the drawn ground's height at a cell (the Simplified meshes smooth the cubes: a swamp's ground
   // sits up to a cube over its cube tops), so a spawn's area and its monsters sit on what is drawn; else the cube top
-  const downRay = new THREE.Raycaster();
-  const surfaceMemo = new Map();   // "x,z,floor" -> height (a chunk's mesh only changes when it loads: cleared then)
+  // (the height a ray down from just over the layer meets first on the Simplified ground, without its props and water:
+  // heights.js walks each chunk's triangles once, the first time one of its cells is asked)
   function surfaceOf(x, z, floor) {
     const f = standOf(x, z, floor);
     if (f == null || S.look === "c") return f;   // (Complete: the Simplified ground mesh, the same ground without its props)
-    const key = x + "," + z + "," + floor;
-    if (surfaceMemo.has(key)) return surfaceMemo.get(key);
-    world.updateMatrixWorld(true);   // (a chunk added since the last frame has no world matrix yet: the ray would miss it)
     const [a, b] = CD.chunkOf(x, z), ch = chunks.get(CD.chunkKey(a, b));
-    if (!ch?.bMesh) return f;   // (not memoized: its mesh is still on the way)
-    downRay.set(new THREE.Vector3(x, f + 1.6, -z), new THREE.Vector3(0, -1, 0));
-    downRay.far = 3;
-    const hit = downRay.intersectObjects(ch.bMesh.children.filter((o) => !o.userData.props && !o.userData.water), false)[0];
-    const y = hit ? hit.point.y : f;
-    surfaceMemo.set(key, y);
-    return y;
+    if (!ch?.bMesh) return f;   // (its mesh is still on the way)
+    ch.heights ||= heightGrid(groundTris(ch.bMesh));
+    return surfaceAt(ch.heights, x, z, f) ?? f;
+  }
+  // a Simplified chunk's ground triangles (its props and water left out) in game coordinates: 9 numbers each
+  function groundTris(grp) {
+    const out = [], v = new THREE.Vector3();
+    for (const mesh of grp.children) {
+      if (mesh.userData.props || mesh.userData.water || !mesh.geometry) continue;
+      const pos = mesh.geometry.attributes.position, idx = mesh.geometry.index, mw = mesh.matrixWorld;
+      const n = pos.count, P = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mw); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = -v.z; }
+      const corner = idx ? (k) => idx.getX(k) : (k) => k, count = idx ? idx.count : n;
+      for (let k = 0; k + 2 < count; k += 3) for (let j = 0; j < 3; j++) { const q = corner(k + j) * 3; out.push(P[q], P[q + 1], P[q + 2]); }
+    }
+    return out;
   }
   const matCache = new Map();
   const mat = (hex, opts = {}) => {
     const key = hex + JSON.stringify(opts);
-    if (!matCache.has(key)) matCache.set(key, new THREE.MeshLambertMaterial({ color: hex, ...opts }));
+    if (!matCache.has(key)) { const m = new THREE.MeshLambertMaterial({ color: hex, ...opts }); m.userData.keep = true; matCache.set(key, m); }
     return matCache.get(key);
   };
   function shape(kind, color, sel, radius) {
@@ -564,7 +594,9 @@ export async function open(api) {
     return g;
   }
   function disposeGroup(g) {
-    for (const o of [...g.children]) { g.remove(o); o.traverse((n) => { n.geometry?.dispose(); if (n.material && !matCache.has(n.material)) n.material.dispose?.(); }); }
+    // (shared ones stay: a cached material, a model's geometry, a label's picture; userData.keep marks them)
+    const drop = (r) => { if (r && !r.userData?.keep) r.dispose?.(); };
+    for (const o of [...g.children]) { g.remove(o); o.traverse((n) => { drop(n.geometry); for (const m of [n.material].flat()) drop(m); }); }
   }
   function paintMarkers() {
     disposeGroup(marksG);
@@ -1639,7 +1671,6 @@ export async function open(api) {
   function applyLook() {
     layersF.visible = layersB.visible = layersC.visible = true;   // (each chunk shows one of its looks: syncGround)
     for (const ch of chunks.values()) { loadF(ch); syncGround(ch); }
-    surfaceMemo.clear();
     wallsG.visible = S.walls;
     topsG.visible = S.tops;
     xray.visible = S.check;
