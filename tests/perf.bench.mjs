@@ -16,7 +16,7 @@ const args = process.argv.slice(2);
 const many = (k) => args.flatMap((a, i) => (a === "--" + k ? [args[i + 1]] : []));
 const one = (k, d) => many(k)[0] ?? d;
 const root = one("root", ROOT), label = one("label", "run"), only = one("only", "2d,3d,both,phone2d,phone3d").split(",");
-const PROF = args.includes("--prof"), runs = PROF ? 1 : +one("runs", 5);
+const PROF = args.includes("--prof"), runs = PROF ? 1 : +one("runs", 5), PAN_MS = +one("pan-ms", 2500);
 if (process.env.OG_GPU == null) process.env.OG_GPU = "1";
 const links = [];
 for (const f of many("link")) { const u = (await readFile(f, "utf8")).trim(); links.push({ name: f.replace(/^.*[\\/]/, "").replace(/_link\.txt$|\.txt$/, ""), frag: u.slice(u.indexOf("#")) }); }
@@ -156,8 +156,8 @@ async function case3d(link, opt, view) {
     assert.ok(clear, "a clear point on the 3D canvas");
     const cam = () => B.js("(() => { const v = window.__v3d.state(); return [v.x, v.z, v.yaw]; })()");
     const home = await cam();   // (the link's place: the drag below starts from it again)
-    // panning 2.5 s: W held (a phone: two touch drags)
-    let c0 = await cam(), pm = await repaints(B), t0 = await now(B), fr = B.js(FRAMES(2500));
+    // panning (2.5 s, --pan-ms: the frames counted that long): W held (a phone: two touch drags)
+    let c0 = await cam(), pm = await repaints(B), t0 = await now(B), fr = B.js(FRAMES(PAN_MS));
     if (opt.phone) for (let k = 0; k < 2; k++) await B.touchDrag({ x: clear.x, y: clear.y + 50 }, { x: clear.x, y: clear.y - 50 }, 30);   // (twice the same way: the camera ends elsewhere)
     else { await B.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "w", code: "KeyW", windowsVirtualKeyCode: 87, text: "w" }); await sleep(2400); await B.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 }); }
     const pan = { ...frameStats(await fr), ...(await longSince(B, t0)), repaints: (await repaints(B)).n - pm.n };
@@ -180,10 +180,14 @@ async function case3d(link, opt, view) {
     await B.js(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }))`);
     await B.js(`window.__v3d.goTo(${home[0]}, ${home[1]})`);
     await sleep(600);
-    const m = await B.js(`(() => { const r = document.querySelector('.v3d-canvas').getBoundingClientRect(), pad = 30;
+    // (the proposer's own point markers, each brought to the view's centre in turn until one is clear of the cards)
+    const own = await B.js("window.__state().markers.filter((q) => 'x' in q && !q.locked).slice(0, 12).map((q) => [q.x, q.z])");
+    const findMarker = () => B.js(`(() => { const r = document.querySelector('.v3d-canvas').getBoundingClientRect(), pad = 30;
       const ok = (x, y) => x > r.x + pad && x < r.right - pad && y > r.y + pad && y < r.bottom - pad && document.elementFromPoint(x, y)?.className === 'v3d-canvas';
       for (const q of window.__state().markers) { if (!('x' in q) || q.locked) continue; const s = window.__v3d.screenOf(q.x, q.z, q.floor);
         if (s && ok(s.x, s.y) && ok(s.x + 70, s.y + 20) && window.__v3d.pick(s.x, s.y)) return { id: q.id, x: s.x, y: s.y, mx: q.x, mz: q.z }; } return null; })()`);
+    let m = await findMarker();
+    for (const [x, z] of own) { if (m) break; await B.js(`window.__v3d.goTo(${x}, ${z})`); await sleep(700); m = await findMarker(); }
     let drag = null;
     if (m) {
       pm = await repaints(B); t0 = await now(B); fr = B.js(FRAMES(1800));

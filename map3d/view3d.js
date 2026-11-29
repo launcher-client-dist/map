@@ -165,7 +165,11 @@ export async function open(api) {
     for (const m of api.markers()) {
       if ("x" in m && inside(m.x, m.z, +m.fields?.radius || 0)) return true;
       if (m.dest && inside(m.dest.x, m.dest.z)) return true;
-      if ((m.cells || m.points || []).some(([x, z]) => inside(x, z, m.points ? 16 : 0))) return true;
+      if (m.cells?.some(([x, z]) => inside(x, z))) return true;
+      if (m.points?.length) {   // (a route, ramp, bridge or fill: its box, so a long bridge's middle chunk counts too)
+        const xs = m.points.map((q) => q[0]), zs = m.points.map((q) => q[1]), lx = Math.min(...xs), hx = Math.max(...xs), lz = Math.min(...zs), hz = Math.max(...zs);
+        if (hx >= x0 - 2 && lx < x0 + 18 && hz >= z0 - 2 && lz < z0 + 18) return true;
+      }
     }
     return false;
   }

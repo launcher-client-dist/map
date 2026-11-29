@@ -239,6 +239,60 @@ try {
   await B.shot("a7_side_by_side_moved.png");
   ok("2D + 3D side by side: a rope placed in 3D is on the 2D pane at once; 3D moves, 2D follows; 2D dragged, 3D follows");
 
+  // ---- 2D, the redraw that keeps each marker's layers: after selections, an edit and its undo, and a drag that changes
+  // nothing, the pane is the same as a full redraw (the shapes in the same order, the markers in the same places), and a
+  // route over an area still takes the click
+  {
+    const cellsOf = (x0, x1, z0, z1) => { const c = []; for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) c.push([x, z]); return c; };
+    const ms = [
+      { id: 0, kind: "area", floor: "s", locked: false, cells: cellsOf(-240, -228, 170, 180), fields: { label: "A" } },
+      { id: 1, kind: "route", floor: "s", locked: false, points: [[-242, 175], [-226, 175]], fields: { label: "R" } },
+      { id: 2, kind: "area", floor: "s", locked: false, cells: cellsOf(-232, -230, 177, 179), fields: { label: "S", color: 2 } },
+      { id: 3, kind: "spawn", floor: "s", locked: false, x: -236, z: 172, fields: { monster: "Rat", count: 2, radius: 2 } },
+      { id: 4, kind: "rope", floor: "s", locked: false, x: -238, z: 178, dest: { x: -239, z: 179, floor: "s" }, fields: {} },
+    ];
+    const frag = await encode(saveState({ markers: [] }, ms, { x: -234, z: 175, zoom: 4, floors: ["s"] }, "", 5, ""));
+    await B.open(`?lang=en${ASSETS}#${frag}`);
+    await sleep(800);
+    const at = (x, z) => B.js(`window.__cellOnPane(${x}, ${z})`);
+    const clickCell = async (x, z) => { const q = await at(x, z); await B.click(q.x, q.y); };
+    await clickCell(-233, 175);
+    assert.equal((await state()).selected, 1, "the route over the area takes the click");
+    await clickCell(-238, 171);
+    assert.equal((await state()).selected, 0, "the area selected");
+    await B.key("Escape", "Escape", 27);
+    await clickCell(-233, 175);
+    assert.equal((await state()).selected, 1, "after the area was drawn again (selected, then not), the route over it still takes the click");
+    await clickCell(-238, 171);
+    await B.key("d", "KeyD", 68, 2);
+    assert.equal((await state()).markers.length, 6, "Ctrl+D");
+    await B.key("z", "KeyZ", 90, 2);
+    assert.equal((await state()).markers.length, 5, "Ctrl+Z");
+    await B.key("Escape", "Escape", 27);
+    // the spawn dragged 5 px: its own cell (nothing changes), drawn back on its cell
+    const sp = await at(-236, 172);
+    await B.drag(sp, { x: sp.x + 5, y: sp.y + 3 }, 4);
+    const m3 = (await state()).markers.find((m) => m.id === 3);
+    assert.deepEqual([m3.x, m3.z], [-236, 172]);
+    // (after a redraw Leaflet removes the old labels a moment later, on main too: the pane settles first)
+    const snap = async () => { await sleep(900); return B.js(`(() => { const pane = document.querySelector('.pane');
+      const paths = [...pane.querySelectorAll('.leaflet-overlay-pane path')].map((n) => [n.getAttribute('d'), n.getAttribute('stroke'), n.getAttribute('fill'), n.getAttribute('fill-opacity'), n.getAttribute('stroke-width'), n.getAttribute('stroke-dasharray')].join('|'));
+      const icons = [...pane.querySelectorAll('.leaflet-marker-pane .leaflet-marker-icon')].map((n) => n.style.transform + '|' + n.innerHTML.replace(' hov', '')).sort();   // (hov: the mouse over it now)
+      const tips = [...pane.querySelectorAll('.leaflet-tooltip')].map((n) => n.style.transform + '|' + n.textContent).sort();
+      return { paths, icons, tips }; })()`); };
+    const kept = await snap();
+    // a full redraw: another tool and back (the tool is part of every marker's drawing)
+    const spawnBtn = await railBtn("spawn"), selBtn = await railBtn("select");
+    await B.click(spawnBtn.x, spawnBtn.y);
+    await B.click(selBtn.x, selBtn.y);
+    const full = await snap();
+    assert.ok(kept.paths.length > 4 && kept.icons.length >= 3, "something drawn: " + JSON.stringify({ p: kept.paths.length, i: kept.icons.length }));
+    assert.deepEqual(kept.paths, full.paths, "the shapes in the same order as a full redraw");
+    assert.deepEqual(kept.icons, full.icons, "the markers in the same places as a full redraw");
+    assert.deepEqual(kept.tips, full.tips, "the labels the same as a full redraw");
+    ok("2D: the kept layers match a full redraw after selections, an edit and its undo and a drag that changed nothing; a route over an area takes the click");
+  }
+
   // ---- 5. a phone: the rope tool (Objects menu) stays armed after each pair, by taps on the 2D map
   await B.phone();
   // (a link with nothing on it, its view on the street; ?at= is the 3D view's)
