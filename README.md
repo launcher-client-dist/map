@@ -129,11 +129,13 @@ is the one the 2D page makes.
 - **Drag:** press on a marker's post or on its landing and drag: it follows the pointer cell by cell, the cell coloured
   by the check (green, yellow, red) with its tip; released, it moves there on that cell's floor (one undo step; its
   landing stays, a lever's walls stay put; one of a group moves the group). Esc while dragging, or a release where
-  there is no ground, leaves it where it was. Locked markers don't move. A drag from empty ground pans as before.
+  there is no ground, leaves it where it was. Locked markers don't move, and neither does one hidden from view (under a
+  roof, or on a floor the cut hides). A drag from empty ground pans as before.
 - **2D + 3D:** the 2D map and the 3D view side by side (on a phone one over the other): the same markers, so an edit
   in either shows in the other at once, no Share needed. They move together: the 2D pane follows the 3D camera (its
   centre, about as much in view, the floor the 3D view is cut at) and a drag of the 2D pane moves the 3D view; a marker
-  placed or moved in 3D brings the pane to its floor. `?view=both` opens it. Switching back to 2D lands on the 3D
+  placed or moved in 3D brings the pane to its floor; the pane's zoom changes only when the 3D view zooms. On a phone
+  the 3D part shows the place tools only (the look, camera and floors are in the full 3D view). `?view=both` opens it. Switching back to 2D lands on the 3D
   view's place, floor and about the same zoom, every marker drawn as it is now.
 - **Copy, paste:** Ctrl+C copies the selected markers (one, or several with Shift+click), Ctrl+V puts a copy at the
   cell under the cursor, on its floor (one undo step).

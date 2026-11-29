@@ -572,6 +572,15 @@ body.vboth #view3d { left: 50%; border-left: 2px solid var(--line); }
 #view3d.narrow .v3d-problems { width: min(260px, calc(100% - 20px)); max-height: 92px; }
 #view3d.narrow .v3d-floors { width: 136px; }
 #view3d.narrow .v3d-stops { max-height: 140px; }
+/* a short 3D view (a phone's 2D + 3D: the bottom part): only the place tools, one row of icons, and the hint; the look,
+   camera and floors are in the full 3D view */
+#view3d.short .v3d-top, #view3d.short .v3d-problems, #view3d.short .v3d-minibox, #view3d.short .v3d-floors, #view3d.short .v3d-key { display: none; }
+#view3d.short .v3d-place { left: 6px; right: 6px; bottom: 6px; width: auto; padding: 4px 6px; }
+#view3d.short .v3d-place > .v3d-k { display: none; }
+#view3d.short .v3d-tools { grid-template-columns: repeat(7, 1fr); gap: 3px; }
+#view3d.short .v3d-tools button { min-height: 34px; padding: 2px 0; }
+#view3d.short .v3d-tools button > span:not(.g), #view3d.short .v3d-tools kbd { display: none; }
+#view3d.short .v3d-hint { top: 6px !important; max-width: calc(100% - 12px); }
 /* the canvas alone (?clean=1: close-up pictures) */
 #view3d.clean .v3d-card, #view3d.clean .v3d-top, #view3d.clean .v3d-hint, #view3d.clean .v3d-tip, #view3d.clean .v3d-status { display: none !important; }
 /* the floor slider (top: all floors) with its stops beside it, the section cut under it */

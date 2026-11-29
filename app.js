@@ -398,7 +398,9 @@ function buildPanes(floors, view) {
     map.on("moveend", () => { paintFloorNav(p); measureLinkSoon(); loadOwnersInView(p); });
     map.setView(ll(view.x, view.z), view.zoom, { animate: false });
     map.on("move", () => { sync(p); drawLinksSoon(); });
-    map.on("moveend", () => follow2d(p));   // (2D + 3D: the 3D view follows a pane moved by hand)
+    // (2D + 3D: the 3D view follows the pane dragged by hand; never a move the page made itself, a resize or a pan to
+    // keep the selected marker in view)
+    map.on("dragend", () => follow2d(p));
     map.on("zoomend resize", drawLinksSoon);
     // auto labels: every name from LABEL_ZOOM in, an area's when it is wide enough on screen
     map.on("zoomend", () => { if (labelsMode === "auto") drawPane(p); });
@@ -1210,7 +1212,7 @@ function refresh() {
   for (const id of ["redo", "redoM"]) if ($(id)) $(id).disabled = !redoStack.length || mode !== "edit";
   renderPanel();
   measureLinkSoon();
-  if (view3d && viewMode === "3d") view3d.refresh();
+  if (view3d && viewMode !== "2d") view3d.refresh();   // (3D, or 2D + 3D: both views draw every edit at once)
 }
 
 // ------------------------------------------------------------------------------------------------ tools
@@ -2071,7 +2073,7 @@ function showDest(d) {
 
 // why Delete can't delete now (an i18n key; null: it can): the key, the panel's buttons and the marker menu ask this
 function whyNotDelete() {
-  return PK.whyNotDelete({ mode, tool: viewMode === "3d" ? "select" : tool, selected: byId(selected) || null, group: multi.size ? [...multi].map(byId).filter(Boolean) : null,
+  return PK.whyNotDelete({ mode, tool: viewMode !== "2d" ? "select" : tool, selected: byId(selected) || null, group: multi.size ? [...multi].map(byId).filter(Boolean) : null,
     staff: STAFF, editable: canEdit });
 }
 // a Delete that can't: a short toast says why (never a silent no-op)
@@ -2517,7 +2519,7 @@ const viewSeg = () => segOf("data-view", [["2d", t3("v2d")], ["both", t3("vBoth"
 // 2D + 3D side by side: one list of markers (an edit in either shows in both at once) and one place: the 3D view moves,
 // the 2D pane follows (its centre, a zoom that shows about as much, the floor the 3D view is cut at); the 2D pane is
 // dragged, the 3D view follows; a marker placed or moved in 3D brings the pane to its floor
-let following = false;
+let following = false, followSpan = 0;
 function follow3d(w, zoomToo = true) {
   const p = targetPane();
   if (!p || !w || following) return;
@@ -2526,6 +2528,7 @@ function follow3d(w, zoomToo = true) {
     if (w.floor && w.floor !== p.floor && tileMeta.floors.includes(w.floor)) { setFloor(p, w.floor); refresh(); }
     const size = p.map.getSize();
     const z = zoomToo && w.span > 0 ? Math.min(5, Math.max(0, Math.floor(Math.log2(size.x / w.span)))) : p.map.getZoom();
+    if (zoomToo && w.span > 0) followSpan = w.span;
     p.map.setView(ll(w.x, w.z), z, { animate: false });
   } finally { following = false; }
 }
@@ -2646,7 +2649,9 @@ async function setView(v) {
     markers: () => markers, selected: () => selected, select: (id) => { selected = id; refresh(); },
     place: (kind, x, z, floor) => { const id = place3d(kind, x, z, floor); if (id != null) show2d(floor, x, z); return id; },
     setDest: (id, x, z, floor) => { setDest(id, x, z, floor); show2d(floor, x, z); }, paste: paste3d,
-    viewMoved: (w) => { if (viewMode === "both") follow3d(w); }, follows: () => viewMode === "both",
+    // (the 3D view moved: the pane follows its centre; its zoom only when the 3D view zoomed, so a 2D zoom chosen by
+    // hand stays while the 3D view pans)
+    viewMoved: (w) => { if (viewMode === "both") follow3d(w, !followSpan || !(w.span > 0) || Math.abs(w.span / followSpan - 1) > 0.15); }, follows: () => viewMode === "both",
     // the one armed tool (placetool.js): read it, arm one (the 3D Place card, its keys), the landing done or asked
     tool: toolState, arm: (name) => setTool(KIND_UI[name] ? name : "select"), landed: () => endDestPick(),
     askDest: (id) => { const m = byId(id); if (!canEdit(m) || !leads(m.kind)) return false; startDestPick(id); return true; },
@@ -3065,7 +3070,7 @@ function goTo(x, z, floor, id = null) {
   let p = panes.find((q) => q.floor === floor);
   if (!p) { p = targetPane(); setFloor(p, floor); }
   p.map.setView(ll(x, z), Math.max(p.map.getZoom(), 3), { animate: false });
-  if (view3d && viewMode === "3d") view3d.goTo(x, z);   // (the 3D view too, when it is the one shown)
+  if (view3d && viewMode !== "2d") view3d.goTo(x, z);   // (the 3D view too, when it is shown)
   showCell(x, z, floor);
   if (id != null) selected = id;
   refresh();

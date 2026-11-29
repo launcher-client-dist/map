@@ -20,8 +20,8 @@ const state = () => B.js("window.__state()");
 const v3 = () => B.js("window.__v3d.state()");
 const scr = (x, z, floor = "s") => B.js(`window.__v3d.screenOf(${x}, ${z}, ${JSON.stringify(floor)})`);
 // a click on the 3D canvas at a cell (the view's own cards sit over the canvas: the cell must be clear of them)
-const click3 = async (x, z) => {
-  const p = await scr(x, z);
+const click3 = async (x, z, floor = "s") => {
+  const p = await scr(x, z, floor);
   assert.ok(p, `(${x}, ${z}) on the screen`);
   assert.equal(await B.js(`document.elementFromPoint(${p.x}, ${p.y})?.className`), "v3d-canvas", `the canvas is under (${x}, ${z})`);
   await B.click(p.x, p.y);
@@ -126,7 +126,25 @@ try {
   await sleep(250);
   const r4 = (await state()).markers.find((m) => m.id === r0.id);
   assert.deepEqual([r4.x, r4.z], [r3.x, r3.z], "Esc cancelled the drag");
-  ok("3D drag: a post (its landing stays), a landing; one undo step; Esc cancels");
+  // a spawn inside the house (floor -5, under its roof): placed with the view cut at that floor; with all floors shown a
+  // press where it hides under the roof pans the view, it doesn't grab the hidden marker
+  await B.js(`[...document.querySelectorAll('.v3d-stops button')].find((b) => /-5/.test(b.textContent)).click()`);
+  await sleep(500);
+  await B.js(`document.querySelector('[data-place=spawn]').click()`);
+  await click3(-228, 179, "-5");
+  await B.key("Escape", "Escape", 27);
+  const inHouse = (await state()).markers.find((m) => m.kind === "spawn" && m.x === -228 && m.z === 179);
+  assert.ok(inHouse && inHouse.floor === "-5", "a spawn inside the house: " + JSON.stringify((await state()).markers.slice(-1)));
+  await B.key("0", "Digit0", 48);   // all floors: the roof over it again
+  await sleep(400);
+  const hf = await scr(-228, 179, "-5"), vh0 = await v3();
+  await B.drag(hf, { x: hf.x - 70, y: hf.y });
+  const inHouse2 = (await state()).markers.find((m) => m.id === inHouse.id), vh1 = await v3();
+  assert.deepEqual([inHouse2.x, inHouse2.z], [-228, 179], "the hidden spawn was not grabbed through the roof");
+  assert.ok(Math.abs(vh1.x - vh0.x) > 0.5, "the press panned the view instead: " + JSON.stringify([vh0.x, vh0.z, vh1.x, vh1.z, vh0.floor, vh1.floor, hf, vh1.dragging, vh1.hint]));
+  await B.key("z", "KeyZ", 90, 2);   // (the house's spawn away)
+  assert.ok(!(await state()).markers.some((m) => m.id === inHouse.id));
+  ok("3D drag: a post (its landing stays), a landing; one undo step; Esc cancels; a marker hidden under a roof is not grabbed");
 
   // ---- 3. one edit model: a spawn placed in 3D, then 2D at once (no Share): on the pane, on its floor, in view
   await B.js(`document.querySelector('[data-place=spawn]').click()`);
@@ -162,20 +180,43 @@ try {
   assert.ok(!v.drawn.includes(sp.id), "gone from the 3D view at once: " + JSON.stringify(v.drawn));
   ok("one edit model: placed in 3D shows on the 2D pane (its floor, in view) with no Share; deleted in 2D is gone from 3D");
 
-  // ---- 4. 2D + 3D side by side: an edit in 3D drawn on the 2D pane at once; the views move together
+  // ---- 4. 2D + 3D side by side: an edit in 3D drawn on the 2D pane at once; the views move together. The 3D camera
+  // moved first (W): switching to 2D + 3D keeps it where it is
+  await B.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "w", code: "KeyW", windowsVirtualKeyCode: 87, text: "w" });
+  await sleep(300);
+  await B.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 });
+  await sleep(300);
+  const camA = await B.js(`(() => { const v = window.__v3d.state(); return [v.x, v.z]; })()`);
   await viewBtn("both");
+  await sleep(600);
+  const camB = await B.js(`(() => { const v = window.__v3d.state(); return [v.x, v.z]; })()`);
+  assert.ok(Math.abs(camA[0] - camB[0]) < 1e-6 && Math.abs(camA[1] - camB[1]) < 1e-6, `the 3D camera stayed when 2D + 3D opened: ${camA} ${camB}`);
+  await B.js("window.__v3d.goTo(-238, 174)");   // (back on the street for the clicks below; the 2D pane follows)
+  await sleep(500);
   await sleep(800);
   assert.equal(await B.js("document.body.classList.contains('vboth')"), true);
   const vis = await B.js(`(() => { const a = document.querySelector('#panesBox').getBoundingClientRect(), b = document.getElementById('view3d').getBoundingClientRect(); return { a: [a.x, a.width], b: [b.x, b.width], vis: getComputedStyle(document.querySelector('#panesBox')).visibility }; })()`);
   assert.ok(vis.vis === "visible" && vis.a[1] > 300 && vis.b[1] > 300 && vis.b[0] >= vis.a[0] + vis.a[1] - 2, "both shown side by side: " + JSON.stringify(vis));
+  const cam0 = await B.js(`(() => { const v = window.__v3d.state(); return [v.x, v.z]; })()`);
   await B.click(rope.x, rope.y);
   await click3(-237, 172);
   await click3(-236, 176);
+  const cam1 = await B.js(`(() => { const v = window.__v3d.state(); return [v.x, v.z]; })()`);
+  assert.ok(Math.abs(cam1[0] - cam0[0]) < 1e-6 && Math.abs(cam1[1] - cam0[1]) < 1e-6, `the 3D camera stayed through the pair (the panel docking resizes the pane): ${cam0} ${cam1}`);
   s = await state();
   const r5 = s.markers.filter((m) => m.kind === "rope").pop();
   assert.deepEqual([r5.x, r5.z, r5.dest?.x], [-237, 172, -236], "a rope pair placed in 3D, side by side");
   assert.ok(s.panes[0].spots.includes(r5.id), "drawn on the 2D pane at once (no Share, no switch): " + JSON.stringify(s.panes));
+  assert.ok((await v3()).drawn.includes(r5.id), "and in the 3D view beside it");
   await B.key("Escape", "Escape", 27);
+  // deleted on the 2D pane: gone from the 3D view beside it at once; Ctrl+Z: back in both
+  const r5At = await B.js(`window.__cellOnPane(${r5.x}, ${r5.z})`);
+  await B.click(r5At.x, r5At.y);
+  assert.equal((await state()).selected, r5.id, "the rope selected on the 2D pane");
+  await B.key("Delete", "Delete", 46);
+  assert.ok(!(await v3()).drawn.includes(r5.id), "deleted on the 2D pane: gone from the 3D view at once");
+  await B.key("z", "KeyZ", 90, 2);
+  assert.ok((await v3()).drawn.includes(r5.id) && (await state()).panes[0].spots.includes(r5.id), "Ctrl+Z: back in both views");
   await B.shot("a6_side_by_side.png");
   // the 3D view moves (W held): the 2D pane's centre follows
   const c0 = await B.js(`(() => { const v = window.__v3d.state(); return [v.x, v.z]; })()`);
@@ -239,6 +280,16 @@ try {
   assert.equal((await state()).selected, null, "no drawer over the phone's 3D view after the drag");
   await B.shot("a9_phone_3d_touch_drag.png");
   ok("phone 3D: a touch drag moves a post");
+  // the phone's 2D + 3D: one over the other; the 3D part keeps clear canvas to work on
+  await viewBtn("both");
+  await sleep(800);
+  const clear = await B.js(`(() => { const r = document.getElementById('view3d').getBoundingClientRect(); let n = 0, all = 0;
+    for (let i = 1; i < 10; i++) for (let j = 1; j < 10; j++) { all++; if (document.elementFromPoint(r.x + r.width * i / 10, r.y + r.height * j / 10)?.className === "v3d-canvas") n++; } return n / all; })()`);
+  const pb = await B.js(`(() => { const a = document.querySelector('#panesBox').getBoundingClientRect(), b = document.getElementById('view3d').getBoundingClientRect(); return { a: [a.y, a.height], b: [b.y, b.height] }; })()`);
+  assert.ok(pb.a[1] > 150 && pb.b[1] > 250 && pb.b[0] >= pb.a[0] + pb.a[1] - 2, "phone: 2D over 3D: " + JSON.stringify(pb));
+  assert.ok(clear >= 0.3, `phone 2D + 3D: at least 30% of the 3D part is canvas to click (${Math.round(clear * 100)}%)`);
+  await B.shot("a10_phone_side_by_side.png");
+  ok(`phone 2D + 3D: one over the other, ${Math.round(clear * 100)}% of the 3D part clear to work on`);
   assert.equal(B.errors.length, 0, "no page errors: " + B.errors.join(" | "));
   console.log(`ok: all ${passed.length} sections`);
 } catch (e) {

@@ -1056,7 +1056,7 @@ export async function open(api) {
     }
     if (isLine(k)) { S.tool = k; S.pending = null; api.arm?.("select"); showHint(t3("hint." + k)); paintPlace(); return; }
     S.tool = k; S.pending = null;
-    if (api.arm) api.arm(k || "select");   // (the page paints its tools, then calls syncTool)
+    if (api.arm) { api.arm(k || "select"); syncTool(); }   // (the page's tool back: Review refuses one, nothing stays armed here)
     else { showHint(k ? toolHint() : ""); paintPlace(); }
   }
   // the page's tool into this view: a place kind armed, a landing asked (its marker in S.pending), or nothing (this
@@ -1416,7 +1416,18 @@ export async function open(api) {
         if (dy != null) for (const lift of [0.1, 0.75]) { const p = onScreen(m.dest.x, dy + lift, m.dest.z); if (p) cand.push({ id: m.id, end: "dest", sx: p.x, sy: p.y, sel: m.id === sel }); }
       }
     }
-    return DG.nearestHit(cand, clientX, clientY, HIT_PX);
+    const near = cand.filter((c) => Math.hypot(c.sx - clientX, c.sy - clientY) <= HIT_PX);
+    if (!near.length) return null;
+    // seen, not hidden: the ground under the pointer is near its spot and at its height (a marker under the ground, or
+    // on a floor the cut hides, is not grabbed through it)
+    const pk = pick(clientX, clientY);
+    if (!pk) return null;
+    const seen = near.filter((c) => {
+      const m = api.markers().find((q) => q.id === c.id), at = c.end === "dest" ? m.dest : m;
+      const y = standOf(at.x, at.z, at.floor);
+      return Math.hypot(pk.x - at.x, pk.z - at.z) <= 2.5 && !(y != null && Math.abs(pk.y - y) > 1.8);   // (pk.y: what the ray hit, a roof's top too)
+    });
+    return DG.nearestHit(seen, clientX, clientY, HIT_PX);
   }
   // a marker being dragged: where it would go (the cell under the pointer, on that cell's floor), drawn there, the
   // check's colour on the cell; released: the page moves it (one undo step); Esc or no ground: it stays
@@ -1646,6 +1657,7 @@ export async function open(api) {
     if (w === resize.w && hh === resize.h) return;
     resize.w = w; resize.h = hh;
     root.classList.toggle("narrow", w < 900);   // (2D + 3D side by side: the cards made smaller, style.css)
+    root.classList.toggle("short", hh < 560 && w < 720);   // (a phone's 2D + 3D: the place tools only)
     renderer.setSize(w, hh, false);   // (the drawing buffer; the canvas fills the view by CSS)
     camera.aspect = w / hh;
     camera.updateProjectionMatrix();
@@ -1737,7 +1749,7 @@ export async function open(api) {
     ramp: S.ramp ? { kind: S.ramp.kind || "ramp", a: S.ramp.a, b: S.ramp.b || null, ok: S.ramp.walk?.ok ?? null, reasons: S.ramp.walk?.reasons || [] } : null,
     ramps: rampDraw.filter(([m]) => m.kind === "ramp").map(([m, plan, walk]) => ({ id: m.id, rise: plan.rise, run: plan.run, width: plan.width, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })),
     fills: rampDraw.filter(([m]) => m.kind === "fill").map(([m, plan, walk]) => ({ id: m.id, block: plan.block, cells: plan.cells.length, points: m.points, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })),
-    bridges: rampDraw.filter(([m]) => m.kind === "bridge").map(([m, plan, walk]) => ({ id: m.id, rise: plan.rise, run: plan.run, width: plan.width, rows: plan.rows.length, segments: plan.segments, preset: plan.preset, span: plan.span, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })) }), pick, screenOf };
+    bridges: rampDraw.filter(([m]) => m.kind === "bridge").map(([m, plan, walk]) => ({ id: m.id, rise: plan.rise, run: plan.run, width: plan.width, rows: plan.rows.length, segments: plan.segments, preset: plan.preset, span: plan.span, ok: walk?.ok ?? null, reasons: walk?.reasons || [] })) }), pick, screenOf, goTo: (x, z) => goTo(x, z) };
 
   return {
     refresh() { syncTool(); paintMarkers(); paintPlace(); },   // (the Place card: a selected ramp's width)
