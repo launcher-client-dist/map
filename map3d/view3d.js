@@ -606,7 +606,18 @@ export async function open(api) {
     const drop = (r) => { if (r && !r.userData?.keep) r.dispose?.(); };
     for (const o of [...g.children]) { g.remove(o); o.traverse((n) => { drop(n.geometry); for (const m of [n.material].flat()) drop(m); }); }
   }
+  // a ramp's, bridge's or fill's plan, walk and pieces, kept while the marker, its selection, the prefabs and the chunks
+  // under it are the same (its pieces' edges were built again at every repaint: most of a repaint on a phone)
+  const lineKept = new Map();   // id -> {sig, plan, walk, group}
+  function lineSig(m, sel) {
+    const xs = m.points.map((q) => q[0]), zs = m.points.map((q) => q[1]);
+    const [a0, b0] = CD.chunkOf(Math.min(...xs) - 1, Math.min(...zs) - 1), [a1, b1] = CD.chunkOf(Math.max(...xs) + 1, Math.max(...zs) + 1);
+    let have = "";
+    for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) have += chunks.get(CD.chunkKey(a, b))?.c ? "1" : "0";
+    return JSON.stringify([m.kind, m.points, m.fields, m.floor]) + "|" + (m.id === sel) + "|" + PREFABS.length + "|" + have;
+  }
   function paintMarkers() {
+    for (const e of lineKept.values()) if (e.group) marksG.remove(e.group);   // (kept: not disposed with the rest)
     disposeGroup(marksG);
     disposeGroup(xray);
     const list = DG.withDrag(api.markers(), S.dragAt);   // (a marker being dragged: drawn where it would go)
@@ -616,11 +627,20 @@ export async function open(api) {
     for (const p of problems.problems) bad.set(p.id + ":" + p.end, p);
     // the ramps and bridges: their pieces and their walk, a problem row each when it doesn't walk both ways
     rampDraw = [];
+    const lineSeen = new Set();
     for (const m of list) {
-      if (!isLine(m.kind)) continue;
-      const plan = LINE[m.kind].ofMarker(m);
+      if (!isLine(m.kind) || !m.points?.length) continue;
+      const sig = lineSig(m, sel);
+      let e = lineKept.get(m.id);
+      if (!e || e.sig !== sig) {
+        if (e?.group) disposeGroup(e.group);
+        const plan = LINE[m.kind].ofMarker(m);
+        e = { sig, plan, walk: plan ? LINE[m.kind].check(plan) : null, group: null };
+        lineKept.set(m.id, e);
+      }
+      lineSeen.add(m.id);
+      const plan = e.plan, walk = e.walk;
       if (!plan) continue;
-      const walk = LINE[m.kind].check(plan);
       rampDraw.push([m, plan, walk]);
       if (!walk) { problems.passed.unloaded = (problems.passed.unloaded || 0) + 1; continue; }
       const pk = m.kind === "bridge" ? "bridges" : m.kind === "fill" ? "fills" : "ramps";
@@ -629,6 +649,7 @@ export async function open(api) {
       problems.problems.unshift({ id: m.id, kind: m.kind, end: m.kind, x: r0.x ?? plan.lo.x, z: r0.z ?? plan.lo.z, floor: m.floor, level: "bad",
         reasons: walk.reasons, ramp: true, stand: null, f: plan.lo.f });
     }
+    for (const [id, e] of lineKept) if (!lineSeen.has(id)) { if (e.group) disposeGroup(e.group); lineKept.delete(id); }   // (deleted ones)
     pins = [];
     let n = 0;
     for (const p of problems.problems) {
@@ -638,8 +659,8 @@ export async function open(api) {
     }
     for (const m of list) {
       if (isLine(m.kind)) {
-        const d = rampDraw.find(([r]) => r === m);
-        if (d) { const g = LINE[m.kind].group(d[1], d[2], m.id === sel); g.userData.id = m.id; marksG.add(g); }
+        const d = rampDraw.find(([r]) => r === m), e = lineKept.get(m.id);
+        if (d && e) { e.group ||= LINE[m.kind].group(d[1], d[2], m.id === sel); e.group.userData.id = m.id; marksG.add(e.group); }
         continue;
       }
       if (m.cells || m.points) { const g = areaOrRoute(m); if (g) marksG.add(g); continue; }
