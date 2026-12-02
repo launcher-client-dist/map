@@ -1,11 +1,11 @@
 // The 3D edit view: the map's chunks drawn in the game's camera, a placement check from the server's grid, and the
 // same markers as the 2D page (the page's own edit model: a place here is a marker there, the link is the same).
 // open(api) mounts it into api.host; app.js gives the api (markers, commit through place / setDest, select, ...).
-// Data: map3d/meta.json, map3d/b/<a>_<b>.glb (the B look), map3d/c/<a>_<b>.bin (the C look and the check), written by
-// the map export. Game axes: x east, y up, z north; the scene's world group mirrors z (three.js is
+// Data: map3d/meta.json and map3d/c/<a>_<b>.bin (the server's grid: the check, and the blocks where no full chunk is
+// drawn), written by the map export; the ground itself is the assets site's full look (below). Game axes: x east, y up,
+// z north; the scene's world group mirrors z (three.js is
 // right-handed), so everything inside it is in game coordinates.
 import * as THREE from "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.170.0/three.module.min.js";
-import { parseGlb } from "./glb.js";
 import { AssetStore, glbJson } from "./assets-cache.js";
 import * as CD from "./cdata.js";
 import { translator3 } from "./words3d.js";
@@ -17,6 +17,7 @@ import * as BR from "./bridge.js";
 import * as FL from "./fill.js";
 import * as DG from "./drag.js";
 import { heightGrid, surfaceAt } from "./heights.js";
+import { textureSets, materialRoles } from "./fullground.js";
 
 const BASE = new URL("./", import.meta.url);
 // the game's camera (measured on the real client): FOV 25° vertical, pitched 57° down, the
@@ -33,6 +34,23 @@ const LEVEL_RGB = { ok: "#30c46c", warn: "#f5a524", bad: "#e5484d" };
 const RISE = { slopeN: [0, 1], slopeE: [1, 0], slopeS: [0, -1], slopeW: [-1, 0] };
 
 THREE.ColorManagement.enabled = false;   // the colours as written: the data's sRGB bytes, drawn without conversion
+
+// the assets site's render file -> the ground's texture names (fullground.js), or null when it can't be read
+// (every part of a full chunk but its crowns and water then counts as ground)
+async function groundSets(base) {
+  try {
+    const latest = await (await fetch(new URL("latest.json", base), { cache: "no-cache" })).json();
+    if (!latest.render) throw new Error("no render in latest.json");
+    return textureSets(await (await fetch(new URL(latest.render, base))).json());
+  } catch (e) { console.warn("map3d render file:", e.message); return null; }
+}
+// a mesh the glTF loader made -> the index of its glTF material (the loader's own record of what each object came from)
+function materialIndex(parser, json, mesh) {
+  const m = parser?.associations?.get(mesh.material)?.materials;
+  if (m != null) return m;
+  const p = parser?.associations?.get(mesh);
+  return p?.meshes != null ? json.meshes[p.meshes]?.primitives[p.primitives ?? 0]?.material : undefined;
+}
 
 const h = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
@@ -56,24 +74,25 @@ export async function open(api) {
   let meta;
   try { meta = await (await fetch(new URL("meta.json", BASE))).json(); }
   catch { root.append(h("div", { class: "v3d-msg" }, t3("noData"))); return { refresh() {}, show() {}, hide() { root.hidden = true; }, goTo() {} }; }
-  // the ground's looks from the assets site (assets.opengea.tech; ?assets= another site), through assets-cache.js (the
-  // same module as the web client's): latest.json names each look's manifest; each chunk's file is named by its
-  // content and kept in this browser's cache, so a new version downloads only the chunks it changed.
-  //   f "Complete": the client's own ground, caves and props with the game's textures (compressed glTF; the default)
-  //   b "Simplified": the game's ground meshes, one colour per surface, props as simple shapes
-  //   c "Blocky": the server's own grid (this repo's c/); always there, and wherever a chunk has no other look
+  // the ground from the assets site (assets.opengea.tech; ?assets= another site), through assets-cache.js (the same
+  // module as the web client's): latest.json names the full look's manifest; each chunk's file is named by its content
+  // and kept in this browser's cache, so a new version downloads only the chunks it changed. The full look is the
+  // client's own ground, caves and props with the game's textures (compressed glTF). The server's grid (this repo's c/)
+  // is drawn as blocks only where a chunk has no full file, and while its file is on the way (no holes).
+  // The site's render file (latest.json "render") tells a full chunk's ground from its props and water (fullground.js):
+  // a click lands on the ground, and a marker stands on it, never on a prop.
   const ASSETS = q.get("assets") || "https://assets.opengea.tech/";
-  const open = (kind) => new AssetStore(ASSETS, kind).init().catch((e) => { console.warn(`map3d assets ${kind}:`, e.message); return null; });
-  const [storeB, storeF] = await Promise.all([open("simplified"), open("full")]);
-  const bSet = storeB ? storeB.keys() : new Set(), fSet = storeF ? storeF.keys() : new Set();
-  const hasB = bSet.size > 0, hasF = fSet.size > 0;
+  const [storeF, sets] = await Promise.all([
+    new AssetStore(ASSETS, "full").init().catch((e) => { console.warn("map3d assets full:", e.message); return null; }),
+    groundSets(ASSETS)]);
+  const fSet = storeF ? storeF.keys() : new Set();
   const chunkSet = new Set(meta.chunks.map(([a, b]) => a + "_" + b));
 
   // ---- state
   const S = {
     objects: q.get("objects") === "a" ? "a" : "c", clean: q.get("clean") === "1", help: q.get("help") === "1",
     x: 0, z: 0, y: 0, yaw: 0, pitch: PITCH, zoom: 1, free: false,
-    look: ["f", "b", "c"].includes(q.get("look")) ? q.get("look") : hasF ? "f" : hasB ? "b" : "c", check: q.get("check") !== "0", walls: q.get("walls") === "1", tops: q.get("tops") === "1",
+    check: q.get("check") !== "0", walls: q.get("walls") === "1", tops: q.get("tops") === "1",
     floor: q.get("floor") || "all", cut: q.get("cut") != null && q.get("cut") !== "" ? +q.get("cut") : null,
     tool: null, pending: null, hover: null, clip: [], asset: null,
     // (the ramp or bridge being placed: its kind, first end, plan and check; each kind's width)
@@ -119,25 +138,24 @@ export async function open(api) {
   const world = new THREE.Group();
   world.scale.z = -1;
   scene.add(world);
-  const layersB = new THREE.Group(), layersC = new THREE.Group(), wallsG = new THREE.Group(), marksG = new THREE.Group(), xray = new THREE.Group();
+  const layersC = new THREE.Group(), wallsG = new THREE.Group(), marksG = new THREE.Group(), xray = new THREE.Group();
   const topsG = new THREE.Group();   // the heights and the walkable tops ("Altura e piso", ?tops=1)
-  const layersF = new THREE.Group();   // the Complete look's chunks
-  world.add(layersF, layersB, layersC, wallsG, topsG, marksG, xray);
+  const layersF = new THREE.Group();   // the full look's chunks
+  world.add(layersF, layersC, wallsG, topsG, marksG, xray);
   const cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1000);
   const groundMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, clippingPlanes: [cutPlane] });
-  const waterMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false, clippingPlanes: [cutPlane] });
   const waterC = new THREE.MeshLambertMaterial({ color: "#3d7fd0", flatShading: true, side: THREE.DoubleSide, transparent: true, opacity: 0.7, depthWrite: false, clippingPlanes: [cutPlane] });
   const wallMat = new THREE.MeshBasicMaterial({ color: "#d8dde8", transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, clippingPlanes: [cutPlane] });
   const darkMat = new THREE.MeshBasicMaterial({ color: "#ff5ca8", transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, clippingPlanes: [cutPlane] });
-  // the props (lamps, crates, trunks as simple shapes) stay; the tall props' tops ("crowns": a tree's crown) are hidden
-  // while the placement check is on (a crown hides the spot under it; the game hides the crowns near its character)
-  const propsMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, clippingPlanes: [cutPlane] });
-  const crownsMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, clippingPlanes: [cutPlane] });
-  const crownsF = [];   // the Complete look's crown materials (its MeshHider parts): hidden with the Simplified crowns
-  const fadeProps = (on) => { crownsMat.visible = !on; for (const m of crownsF) m.visible = !on; };
+  // the tall props' tops ("crowns": a tree's crown, a roof the game hides) are hidden while the placement check is on (a
+  // crown hides the spot under it; the game hides the crowns near its character)
+  const crownsF = [];   // the full look's crown materials
+  const fadeProps = (on) => { for (const m of crownsF) m.visible = !on; };
 
   // ---- chunks
-  const chunks = new Map();   // key -> {a, b, c (decoded), bMesh, cMesh, wMesh, loading}
+  // key -> {a, b, c (the grid, decoded), fMesh (the full look), cMesh (the blocks), wMesh, tMesh, heights (the full
+  // ground's, heights.js)}
+  const chunks = new Map();
   const cellAt = (x, z) => { const [a, b] = CD.chunkOf(x, z); return chunks.get(CD.chunkKey(a, b))?.c?.cells.get(CD.cellKey(x, z)); };
 
   function wantChunks() {
@@ -187,37 +205,33 @@ export async function open(api) {
     for (const [a, b] of want) {
       const key = CD.chunkKey(a, b);
       if (chunks.has(key)) continue;
-      const ch = { a, b, c: null, bMesh: null, cMesh: null, wMesh: null, fMesh: null, fLoading: false };
+      const ch = { a, b, c: null, cMesh: null, wMesh: null, fMesh: null, fLoading: false };
       chunks.set(key, ch);
       loadingN++;
       paintStatus();
-      queueF(ch);   // (the Complete look's own queue: it never waits for this chunk's blocks or for the markers' repaints)
-      ch.ready = Promise.all([
-        fetch(new URL(`c/${key}.bin${meta.gz ? ".gz" : ""}`, BASE)).then((r) => (r.ok ? r.arrayBuffer() : null)).then(unpack),
-        bSet.has(key) ? storeB.chunk(key).then(unpack) : null,
-      ]).then(([cb, gb]) => {
-        if (!chunks.has(key)) return;
-        if (cb) { ch.c = CD.decodeChunk(cb); overlays(ch); }   // (the blocks' mesh: when shown, shownOf)
-        if (gb) { ch.bMesh = buildB(parseGlb(gb)); still(layersB, ch.bMesh); }
-        syncGround(ch);
-      }).catch((e) => console.warn("map3d", key, e)).finally(() => { loadingN--; paintStatus(); repaintSoon(touches(ch)); draw(); });
+      queueF(ch);   // (the full look's own queue: it never waits for this chunk's blocks or for the markers' repaints)
+      ch.ready = fetch(new URL(`c/${key}.bin${meta.gz ? ".gz" : ""}`, BASE)).then((r) => (r.ok ? r.arrayBuffer() : null)).then(unpack)
+        .then((cb) => {
+          if (!chunks.has(key)) return;
+          if (cb) { ch.c = CD.decodeChunk(cb); overlays(ch); }   // (the blocks' mesh: when shown, shownOf)
+          syncGround(ch);
+        }).catch((e) => console.warn("map3d", key, e)).finally(() => { loadingN--; paintStatus(); repaintSoon(touches(ch)); draw(); });
     }
     pumpF();   // (the camera may have moved: the queue picks its nearest next)
     // far chunks go (memory)
     const [a0, b0] = CD.chunkOf(Math.round(S.x), Math.round(S.z));
     for (const [key, ch] of chunks) {
       if (keys.has(key) || Math.max(Math.abs(ch.a - a0), Math.abs(ch.b - b0)) <= 5) continue;
-      for (const m of [ch.fMesh, ch.bMesh, ch.cMesh, ch.wMesh, ch.tMesh]) if (m) { m.parent?.remove(m); m.traverse((o) => o.geometry?.dispose()); }
+      for (const m of [ch.fMesh, ch.cMesh, ch.wMesh, ch.tMesh]) if (m) { m.parent?.remove(m); m.traverse((o) => o.geometry?.dispose()); }
       chunks.delete(key);
     }
   }
 
-  // each chunk draws the chosen look where it has it, else the next one down (Complete, Simplified, the blocks): no holes.
-  // The blocks' mesh, the invisible walls and the heights are built the first time they are shown (most chunks never
-  // show them: building all three for every chunk was a third of a phone's load)
+  // each chunk draws its full look; the blocks where it has none, and until its file comes (no holes). The blocks' mesh,
+  // the invisible walls and the heights are built the first time they are shown (most chunks never show them: building
+  // all three for every chunk was a third of a phone's load)
   function shownOf(ch) {
-    if (S.look === "f" && ch.fMesh) return ch.fMesh;
-    if (S.look !== "c" && ch.bMesh) return ch.bMesh;
+    if (ch.fMesh) return ch.fMesh;
     if (!ch.cMesh && ch.c) { ch.cMesh = buildC(ch.c); still(layersC, ch.cMesh); }
     return ch.cMesh;
   }
@@ -228,17 +242,17 @@ export async function open(api) {
   }
   function syncGround(ch) {
     const shown = shownOf(ch);
-    for (const m of [ch.fMesh, ch.bMesh, ch.cMesh]) if (m) m.visible = m === shown;
+    for (const m of [ch.fMesh, ch.cMesh]) if (m) m.visible = m === shown;
   }
-  // what a pointer hits: the ground shown; under the Complete look, the chunk's Simplified ground (drawn or not: a ray
-  // tests hidden meshes too), the same game ground without the grass cards and with its props as simple shapes, so a
-  // click lands on the ground and its standing layer, as with the Simplified look
+  // what a pointer hits: the ground shown. In a full chunk its parts carry their role (fullground.js): the ground and the
+  // water are hit; the props (decor, grass cards, tree crowns) are not (pick: the ray goes through them), so a click
+  // lands on the ground and its standing layer
   function groundTargets() {
-    return [...chunks.values()].map((ch) => (S.look === "f" ? ch.bMesh || shownOf(ch) : shownOf(ch))).filter(Boolean);
+    return [...chunks.values()].map(shownOf).filter(Boolean);
   }
 
-  // the Complete look's chunk: loaded once the look is on (three.js's glTF loader, meshopt; the game's textures sampled
-  // nearest, pixel art), drawn with the cut plane; its "crown" materials (the tree crowns) fade with the check
+  // a full chunk (three.js's glTF loader, meshopt; the game's textures sampled nearest, pixel art), drawn with the cut
+  // plane; its "crown" materials (the tree crowns) fade with the check
   let gltfLoader = null;
   function fullLoader() {
     if (!gltfLoader) gltfLoader = (async () => {
@@ -263,14 +277,14 @@ export async function open(api) {
     if (m.name === "crown") { out.visible = !S.check; crownsF.push(out); }
     return out;
   }
-  // the Complete look's downloads: at most F_MAX in flight, the nearest to the camera's focus next (picked again at every
+  // the full look's downloads: at most F_MAX in flight, the nearest to the camera's focus next (picked again at every
   // start, so a camera that moved re-prioritises the queue), each stage yielding to the page
   const F_MAX = Math.min(16, Math.max(1, +q.get("fmax") || 6)), fQueue = new Set();
   let fActive = 0;
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  function loadF(ch) { queueF(ch); }   // (the look was switched on: queue the chunk if it has a Complete file and none is loaded)
+  // (a chunk with a full file and none loaded or on the way joins the queue)
   function queueF(ch) {
-    if (S.look !== "f" || ch.fMesh || ch.fLoading || fQueue.has(ch) || !fSet.has(CD.chunkKey(ch.a, ch.b))) return;
+    if (ch.fMesh || ch.fLoading || fQueue.has(ch) || !fSet.has(CD.chunkKey(ch.a, ch.b))) return;
     fQueue.add(ch);
     pumpF();
   }
@@ -278,7 +292,7 @@ export async function open(api) {
     while (fActive < F_MAX && fQueue.size) {
       let best = null, bd = Infinity;
       for (const ch of fQueue) {
-        if (!chunks.has(CD.chunkKey(ch.a, ch.b)) || S.look !== "f") { fQueue.delete(ch); continue; }
+        if (!chunks.has(CD.chunkKey(ch.a, ch.b))) { fQueue.delete(ch); continue; }
         const d = chunkDist(ch.a, ch.b);
         if (d < bd) { bd = d; best = ch; }
       }
@@ -295,22 +309,29 @@ export async function open(api) {
     const url = storeF.chunkUrl(key);
     storeF.chunk(key).then(unpack).then(async (buf) => {
       if (!buf || !chunks.has(key)) return;
-      await storeF.textures(glbJson(buf));
+      const json = glbJson(buf), roles = materialRoles(json, sets);
+      await storeF.textures(json);
       await tick();
       const l = await fullLoader();
       const g = await new Promise((ok, bad) => l.parse(buf, new URL("./", url).href, ok, bad));
-      g.scene.traverse((n) => { if (n.isMesh) n.material = fullMaterial(n.material, !!n.geometry.attributes.color); });
+      g.scene.traverse((n) => {
+        if (!n.isMesh) return;
+        const role = roles[materialIndex(g.parser, json, n)] || "props";
+        n.userData.props = role === "props";
+        n.userData.water = role === "water";
+        n.material = fullMaterial(n.material, !!n.geometry.attributes.color);
+      });
       if (!chunks.has(key)) return;
       ch.fMesh = g.scene;
       still(layersF, ch.fMesh);
       syncGround(ch);
+      repaintSoon(touches(ch));   // (the markers here stand on this ground now: surfaceOf)
       draw();
     }).catch((e) => console.warn("map3d full", key, e)).finally(() => { ch.fLoading = false; fActive--; pumpF(); });
   }
-  // the chunks the view still shows as Simplified: the ones within 1 of the focus (what is in front of the camera) that
-  // have a Complete file, loaded or not
+  // the chunks the view still shows as blocks: the ones within 1 of the focus (what is in front of the camera) that have
+  // a full file, loaded or not
   function fRemaining() {
-    if (S.look !== "f") return 0;
     const [a0, b0] = CD.chunkOf(Math.round(S.x), Math.round(S.z));
     let n = 0;
     for (const ch of chunks.values()) if (!ch.fMesh && Math.abs(ch.a - a0) <= 1 && Math.abs(ch.b - b0) <= 1 && fSet.has(CD.chunkKey(ch.a, ch.b))) n++;
@@ -322,24 +343,6 @@ export async function open(api) {
     fullStatus.hidden = n === 0;
     if (n) fullStatus.textContent = t3("loadingF", n);
     root.dataset.fullLeft = String(n);
-  }
-
-  function buildB(g) {
-    const grp = new THREE.Group();
-    grp.position.set(...g.translation);
-    grp.scale.set(...g.scale);
-    for (const p of g.prims) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(p.position.array, p.position.stride), 3, 0, false));
-      geo.setAttribute("color", new THREE.BufferAttribute(p.color.array, 4, true));
-      geo.setIndex(new THREE.BufferAttribute(p.index.array, 1));
-      geo.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geo, { water: waterMat, props: propsMat, crowns: crownsMat }[p.material] || groundMat);
-      mesh.userData.water = p.material === "water";
-      mesh.userData.props = p.material === "props" || p.material === "crowns";
-      grp.add(mesh);
-    }
-    return grp;
   }
 
   // the C look: a box per solid cube (faces next to another box left out), slopes as wedges, the water as a sheet
@@ -516,29 +519,30 @@ export async function open(api) {
     const l = c && CD.layerFor(c, floor);
     return l ? l.f : c ? CD.topOf(c) : null;
   }
-  // the drawn ground's height at a cell (the Simplified meshes smooth the cubes: a swamp's ground
-  // sits up to a cube over its cube tops), so a spawn's area and its monsters sit on what is drawn; else the cube top
-  // (the height a ray down from just over the layer meets first on the Simplified ground, without its props and water:
+  // the drawn ground's height at a cell (the full look's ground smooths the cubes: a swamp's ground sits up to a cube
+  // over its cube tops), so a spawn's area and its monsters sit on what is drawn; else the cube top (no full chunk
+  // there, or its file still on the way)
+  // (the height a ray down from just over the layer meets first on the full chunk's ground, without its props and water:
   // heights.js walks each chunk's triangles once, the first time one of its cells is asked)
   function surfaceOf(x, z, floor) {
     const f = standOf(x, z, floor);
-    if (f == null || S.look === "c") return f;   // (Complete: the Simplified ground mesh, the same ground without its props)
+    if (f == null) return f;
     const [a, b] = CD.chunkOf(x, z), ch = chunks.get(CD.chunkKey(a, b));
-    if (!ch?.bMesh) return f;   // (its mesh is still on the way)
-    ch.heights ||= heightGrid(groundTris(ch.bMesh));
+    if (!ch?.fMesh) return f;
+    ch.heights ||= heightGrid(groundTris(ch.fMesh));
     return surfaceAt(ch.heights, x, z, f) ?? f;
   }
-  // a Simplified chunk's ground triangles (its props and water left out) in game coordinates: 9 numbers each
+  // a full chunk's ground triangles (its props and water left out) in game coordinates: 9 numbers each
   function groundTris(grp) {
     const out = [], v = new THREE.Vector3();
-    for (const mesh of grp.children) {
-      if (mesh.userData.props || mesh.userData.water || !mesh.geometry) continue;
+    grp.traverse((mesh) => {
+      if (!mesh.isMesh || mesh.userData.props || mesh.userData.water || !mesh.geometry) return;
       const pos = mesh.geometry.attributes.position, idx = mesh.geometry.index, mw = mesh.matrixWorld;
       const n = pos.count, P = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mw); P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = -v.z; }
       const corner = idx ? (k) => idx.getX(k) : (k) => k, count = idx ? idx.count : n;
       for (let k = 0; k + 2 < count; k += 3) for (let j = 0; j < 3; j++) { const q = corner(k + j) * 3; out.push(P[q], P[q + 1], P[q + 2]); }
-    }
+    });
     return out;
   }
   const matCache = new Map();
@@ -996,8 +1000,6 @@ export async function open(api) {
   const lookBox = h("div", { class: "v3d-card v3d-look" });
   function paintLook() {
     lookBox.replaceChildren(...[h("span", { class: "v3d-k" }, t3("look")),
-      hasB || hasF ? pill("data-look", [hasF ? ["f", t3("lookF"), t3("lookFHelp")] : null, hasB ? ["b", t3("lookB"), t3("lookBHelp")] : null,
-        ["c", t3("lookC"), t3("lookCHelp")]].filter(Boolean), S.look, (v) => { S.look = v; applyLook(); }) : null,
       togg("data-check", t3("lookCheck") + " (C)", t3("lookCheckHelp"), S.check, () => toggle("check")),
       togg("data-walls", t3("lookWalls") + " (I)", t3("lookWallsHelp"), S.walls, () => toggle("walls")),
       togg("data-tops", t3("lookTops") + " (H)", t3("lookTopsHelp"), S.tops, () => toggle("tops")),
@@ -1702,8 +1704,8 @@ export async function open(api) {
   function goTo(x, z) { S.x = x; S.z = z; update(); }
 
   function applyLook() {
-    layersF.visible = layersB.visible = layersC.visible = true;   // (each chunk shows one of its looks: syncGround)
-    for (const ch of chunks.values()) { loadF(ch); overlays(ch); syncGround(ch); }
+    layersF.visible = layersC.visible = true;   // (each chunk shows its full look or its blocks: syncGround)
+    for (const ch of chunks.values()) { queueF(ch); overlays(ch); syncGround(ch); }
     wallsG.visible = S.walls;
     topsG.visible = S.tops;
     xray.visible = S.check;
