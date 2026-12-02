@@ -92,7 +92,7 @@ export async function open(api) {
   const S = {
     objects: q.get("objects") === "a" ? "a" : "c", clean: q.get("clean") === "1", help: q.get("help") === "1",
     x: 0, z: 0, y: 0, yaw: 0, pitch: PITCH, zoom: 1, free: false,
-    check: q.get("check") !== "0", walls: q.get("walls") === "1", tops: q.get("tops") === "1",
+    look: q.get("look") === "c" ? "c" : "f", check: q.get("check") !== "0", walls: q.get("walls") === "1", tops: q.get("tops") === "1",
     floor: q.get("floor") || "all", cut: q.get("cut") != null && q.get("cut") !== "" ? +q.get("cut") : null,
     tool: null, pending: null, hover: null, clip: [], asset: null,
     // (the ramp or bridge being placed: its kind, first end, plan and check; each kind's width)
@@ -231,7 +231,7 @@ export async function open(api) {
   // the invisible walls and the heights are built the first time they are shown (most chunks never show them: building
   // all three for every chunk was a third of a phone's load)
   function shownOf(ch) {
-    if (ch.fMesh) return ch.fMesh;
+    if (S.look === "f" && ch.fMesh) return ch.fMesh;
     if (!ch.cMesh && ch.c) { ch.cMesh = buildC(ch.c); still(layersC, ch.cMesh); }
     return ch.cMesh;
   }
@@ -284,7 +284,7 @@ export async function open(api) {
   const tick = () => new Promise((r) => setTimeout(r, 0));
   // (a chunk with a full file and none loaded or on the way joins the queue)
   function queueF(ch) {
-    if (ch.fMesh || ch.fLoading || fQueue.has(ch) || !fSet.has(CD.chunkKey(ch.a, ch.b))) return;
+    if (S.look !== "f" || ch.fMesh || ch.fLoading || fQueue.has(ch) || !fSet.has(CD.chunkKey(ch.a, ch.b))) return;
     fQueue.add(ch);
     pumpF();
   }
@@ -292,7 +292,7 @@ export async function open(api) {
     while (fActive < F_MAX && fQueue.size) {
       let best = null, bd = Infinity;
       for (const ch of fQueue) {
-        if (!chunks.has(CD.chunkKey(ch.a, ch.b))) { fQueue.delete(ch); continue; }
+        if (!chunks.has(CD.chunkKey(ch.a, ch.b)) || S.look !== "f") { fQueue.delete(ch); continue; }
         const d = chunkDist(ch.a, ch.b);
         if (d < bd) { bd = d; best = ch; }
       }
@@ -332,6 +332,7 @@ export async function open(api) {
   // the chunks the view still shows as blocks: the ones within 1 of the focus (what is in front of the camera) that have
   // a full file, loaded or not
   function fRemaining() {
+    if (S.look !== "f") return 0;
     const [a0, b0] = CD.chunkOf(Math.round(S.x), Math.round(S.z));
     let n = 0;
     for (const ch of chunks.values()) if (!ch.fMesh && Math.abs(ch.a - a0) <= 1 && Math.abs(ch.b - b0) <= 1 && fSet.has(CD.chunkKey(ch.a, ch.b))) n++;
@@ -526,7 +527,7 @@ export async function open(api) {
   // heights.js walks each chunk's triangles once, the first time one of its cells is asked)
   function surfaceOf(x, z, floor) {
     const f = standOf(x, z, floor);
-    if (f == null) return f;
+    if (f == null || S.look === "c") return f;   // (Blocos: the cube tops, as the grid has them)
     const [a, b] = CD.chunkOf(x, z), ch = chunks.get(CD.chunkKey(a, b));
     if (!ch?.fMesh) return f;
     ch.heights ||= heightGrid(groundTris(ch.fMesh));
@@ -1000,6 +1001,7 @@ export async function open(api) {
   const lookBox = h("div", { class: "v3d-card v3d-look" });
   function paintLook() {
     lookBox.replaceChildren(...[h("span", { class: "v3d-k" }, t3("look")),
+      pill("data-look", [["f", t3("lookF"), t3("lookFHelp")], ["c", t3("lookC"), t3("lookCHelp")]], S.look, (v) => { S.look = v; applyLook(); }),
       togg("data-check", t3("lookCheck") + " (C)", t3("lookCheckHelp"), S.check, () => toggle("check")),
       togg("data-walls", t3("lookWalls") + " (I)", t3("lookWallsHelp"), S.walls, () => toggle("walls")),
       togg("data-tops", t3("lookTops") + " (H)", t3("lookTopsHelp"), S.tops, () => toggle("tops")),
@@ -1706,6 +1708,8 @@ export async function open(api) {
   function applyLook() {
     layersF.visible = layersC.visible = true;   // (each chunk shows its full look or its blocks: syncGround)
     for (const ch of chunks.values()) { queueF(ch); overlays(ch); syncGround(ch); }
+    paintFullStatus();
+    paintMarkers();   // (the markers stand on the drawn ground, or on the cube tops)
     wallsG.visible = S.walls;
     topsG.visible = S.tops;
     xray.visible = S.check;
