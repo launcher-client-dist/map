@@ -88,6 +88,7 @@ export async function open(api) {
     groundSets(ASSETS)]);
   const fSet = storeF ? storeF.keys() : new Set();
   const chunkSet = new Set(meta.chunks.map(([a, b]) => a + "_" + b));
+  for (const k of fSet) if (!chunkSet.has(k)) { chunkSet.add(k); meta.chunks.push(k.split("_").map(Number)); }   // (a chunk only the full look draws)
 
   // ---- state
   const S = {
@@ -223,7 +224,7 @@ export async function open(api) {
     const [a0, b0] = CD.chunkOf(Math.round(S.x), Math.round(S.z));
     for (const [key, ch] of chunks) {
       if (keys.has(key) || Math.max(Math.abs(ch.a - a0), Math.abs(ch.b - b0)) <= 5) continue;
-      for (const m of [ch.fMesh, ch.cMesh, ch.wMesh, ch.tMesh]) if (m) { m.parent?.remove(m); m.traverse((o) => o.geometry?.dispose()); }
+      for (const m of [ch.fMesh, ch.cMesh, ch.wMesh, ch.tMesh, ch.sMesh]) if (m) { m.parent?.remove(m); m.traverse((o) => o.geometry?.dispose()); }
       chunks.delete(key);
     }
   }
@@ -241,9 +242,25 @@ export async function open(api) {
     if (S.walls && !ch.wMesh) { ch.wMesh = buildWalls(ch.c); still(wallsG, ch.wMesh); }
     if (S.tops && !ch.tMesh) { ch.tMesh = buildTops(ch.c); still(topsG, ch.tMesh); }
   }
+  // a chunk's flat cells (the full look's manifest, "flat": [x, z, y, kind, ...]): drawn as blocks where the full look's
+  // ground has no grid, in their own mesh, so a click or a marker never lands on them (groundTargets: the shown mesh only)
+  function flatOf(ch) {
+    if (ch.sMesh !== undefined) return ch.sMesh;
+    const f = storeF?.manifest?.flat?.[CD.chunkKey(ch.a, ch.b)];
+    ch.sMesh = null;
+    if (f?.length) {
+      const cells = new Map();
+      for (let i = 0; i + 3 < f.length; i += 4) cells.set(CD.cellKey(f[i], f[i + 1]), { x: f[i], z: f[i + 1], cubes: [{ y: f[i + 2], kind: f[i + 3], flags: 0 }], layers: [] });
+      ch.sMesh = buildC({ cells });
+      still(layersC, ch.sMesh);
+    }
+    return ch.sMesh;
+  }
   function syncGround(ch) {
     const shown = shownOf(ch);
     for (const m of [ch.fMesh, ch.cMesh]) if (m) m.visible = m === shown;
+    const flat = flatOf(ch);
+    if (flat) flat.visible = !(S.look === "f" && ch.fMesh);
   }
   // what a pointer hits: the ground shown. In a full chunk its parts carry their role (fullground.js): the ground and the
   // water are hit; the props (decor, grass cards, tree crowns) are not (pick: the ray goes through them), so a click
