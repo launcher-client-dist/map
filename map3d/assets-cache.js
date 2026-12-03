@@ -12,10 +12,14 @@
 export const CACHE_NAME = "og-assets";
 
 export class AssetStore {
-  // base: the site's root URL (the config's "assetsBase"); kind: "full" | "simplified"
-  constructor(base, kind = "full", { fetchImpl = (...a) => globalThis.fetch(...a), caches = globalThis.caches, cacheName = CACHE_NAME } = {}) {
+  // base: the site's root URL (the config's "assetsBase"); kind: "full" | "simplified" | "mapfull" (this page's own set);
+  // fallback: the kind read when latest.json has none of `kind`. A manifest's "dir" names the folder its files sit in
+  // when it is not the kind's own (else the kind read)
+  constructor(base, kind = "full", { fetchImpl = (...a) => globalThis.fetch(...a), caches = globalThis.caches, cacheName = CACHE_NAME, fallback = null } = {}) {
     this.base = new URL(base.endsWith("/") ? base : base + "/");
     this.kind = kind;
+    this.fallback = fallback;
+    this.dir = kind;
     this.fetch = fetchImpl;
     this.caches = caches;
     this.cacheName = cacheName;
@@ -30,11 +34,14 @@ export class AssetStore {
   async init() {
     const lr = await this.fetch(new URL("latest.json", this.base).href, { cache: "no-cache" });
     if (!lr.ok) throw new Error(`assets: latest.json HTTP ${lr.status}`);
-    const path = (await lr.json())[this.kind];
+    const latest = await lr.json();
+    const key = latest[this.kind] || !this.fallback ? this.kind : this.fallback;
+    const path = latest[key];
     if (!path) throw new Error(`assets: no ${this.kind} in latest.json`);
     const mr = await this.fetch(new URL(path, this.base).href);
     if (!mr.ok) throw new Error(`assets: ${path} HTTP ${mr.status}`);
     this.manifest = await mr.json();
+    this.dir = this.manifest.dir || key;
     try { this.cache = this.caches ? await this.caches.open(this.cacheName) : null; } catch { this.cache = null; }
     await this.evict();
     return this;
@@ -45,11 +52,11 @@ export class AssetStore {
   has(key) { return !!this.manifest?.chunks[key]; }
   chunkUrl(key) {
     const [v, h] = this.manifest.chunks[key].split("/");
-    return new URL(`${v}/${this.kind}/${h}.glb.gz`, this.base).href;
+    return new URL(`${v}/${this.dir}/${h}.glb.gz`, this.base).href;
   }
   textureUrl(name) {
     const v = this.manifest.textures?.[name];
-    return v ? new URL(`${v}/${this.kind}/tex/${name}`, this.base).href : null;
+    return v ? new URL(`${v}/${this.dir}/tex/${name}`, this.base).href : null;
   }
 
   // every URL this kind's manifest names
@@ -66,7 +73,7 @@ export class AssetStore {
     for (const req of await this.cache.keys()) {
       // (only this site's files of this kind: the other kind's store keeps its own)
       const url = req.url;
-      if (!url.startsWith(mine) || !url.includes(`/${this.kind}/`)) continue;
+      if (!url.startsWith(mine) || !url.includes(`/${this.dir}/`)) continue;
       if (!want.has(url)) { await this.cache.delete(req); n++; }
     }
     this.stats.evicted += n;

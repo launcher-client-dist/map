@@ -83,7 +83,8 @@ export async function open(api) {
   // a click lands on the ground, and a marker stands on it, never on a prop.
   const ASSETS = q.get("assets") || "https://assets.opengea.tech/";
   const [storeF, sets] = await Promise.all([
-    new AssetStore(ASSETS, "full").init().catch((e) => { console.warn("map3d assets full:", e.message); return null; }),
+    // (this page's own set, latest.json "mapfull", else the full look)
+    new AssetStore(ASSETS, "mapfull", { fallback: "full" }).init().catch((e) => { console.warn("map3d assets full:", e.message); return null; }),
     groundSets(ASSETS)]);
   const fSet = storeF ? storeF.keys() : new Set();
   const chunkSet = new Set(meta.chunks.map(([a, b]) => a + "_" + b));
